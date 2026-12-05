@@ -10,7 +10,7 @@ const d8 = s => s ? new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: 
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.3.4";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -84,13 +84,13 @@ async function syncNow() {
 }
 function renderPill() {
   const p = $("syncPill");
-  if (S.view === "expenses") { p.textContent = "🔒 Private"; p.className = "pill"; return; }  // expenses never go to the family sheet
-  if (!familyOn()) { p.textContent = "👪 Not shared"; p.className = "pill"; return; }
+  if (S.view === "expenses") { p.textContent = "Private"; p.className = "pill priv"; return; }  // expenses never go to the family sheet
+  if (!familyOn()) { p.textContent = "Not shared"; p.className = "pill"; return; }
   const pend = S.store.pendingCount();
-  if (S.syncing) { p.textContent = "⟳ Syncing…"; p.className = "pill"; return; }
-  if (S.error) { p.textContent = `⚠ ${S.errorCode === "offline" ? "Offline" : "Sync problem"}${pend ? ` · ${pend} waiting` : ""}`; p.className = "pill warn"; return; }
+  if (S.syncing) { p.textContent = "Syncing…"; p.className = "pill priv"; return; }
+  if (S.error) { p.textContent = `${S.errorCode === "offline" ? "Offline" : "Sync problem"}${pend ? ` · ${pend} waiting` : ""}`; p.className = "pill warn"; return; }
   const t = S.store.cfg.family_last_sync ? new Date(S.store.cfg.family_last_sync).toLocaleTimeString("en-IN", {hour: "2-digit", minute: "2-digit"}) : "–";
-  p.textContent = `✓ Synced ${t}${pend ? ` · ${pend} waiting` : ""}`; p.className = "pill ok";
+  p.textContent = `Synced ${t}${pend ? ` · ${pend} waiting` : ""}`; p.className = "pill ok";
 }
 $("syncPill").onclick = () => S.view === "expenses" ? toast("Your expenses stay private: only your own devices can see them.", 3500)
   : familyOn() ? (syncNow(), toast("Syncing with the family sheet…", 1500)) : go("family");
@@ -101,7 +101,7 @@ function niceStep(max, ticks = 4) { const raw = max / ticks, p = 10 ** Math.floo
 function donut(el, items, centerLabel) {
   items = items.filter(i => i.value > 0);
   if (!items.length) { el.innerHTML = `<div class="sub">Nothing to show.</div>`; return; }
-  const R = 64, r = 40, C = 80, tot = items.reduce((s, i) => s + i.value, 0);
+  const R = 66, r = 48, C = 80, tot = items.reduce((s, i) => s + i.value, 0);
   let a0 = -Math.PI / 2, paths = "";
   items.forEach(it => {
     const frac = it.value / tot, a1 = a0 + frac * Math.PI * 2 - (items.length > 1 ? 0.03 : 0), big = a1 - a0 > Math.PI ? 1 : 0, p = (rad, a) => `${C + rad * Math.cos(a)},${C + rad * Math.sin(a)}`;
@@ -117,14 +117,16 @@ function columns(el, items, color, label) {
   if (!items.some(i => i.value)) { el.innerHTML = `<div class="sub">Nothing to show yet.</div>`; return; }
   const W = Math.max(280, el.clientWidth || 320), H = 170, L = 40, R = 4, T = 8, B = 22, ph = H - T - B, max = Math.max(...items.map(i => i.value), 1);
   const step = niceStep(max), top = Math.ceil(max / step) * step, bw = (W - L - R) / items.length, barW = Math.min(26, bw * 0.66), y = v => T + ph * (1 - v / top);
-  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(label)}">`;
+  const gid = "g" + Math.random().toString(36).slice(2, 8);
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(label)}"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" style="stop-color:${color}"/><stop offset="1" style="stop-color:${color};stop-opacity:.55"/></linearGradient></defs>`;
   for (let v = 0; v <= top + 1e-6; v += step) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/><text x="${L - 5}" y="${y(v) + 4}" text-anchor="end">${short(v)}</text>`;
   items.forEach((it, i) => { const x = L + i * bw + (bw - barW) / 2, h = y(0) - y(it.value), rr = Math.min(4, h);
-    if (h > 0) s += `<path d="M${x},${y(0)} V${y(it.value) + rr} Q${x},${y(it.value)} ${x + rr},${y(it.value)} H${x + barW - rr} Q${x + barW},${y(it.value)} ${x + barW},${y(it.value) + rr} V${y(0)} Z" fill="${color}"><title>${esc(it.title || it.label)}: ${inr(it.value)}</title></path>`;
+    if (h > 0) s += `<path d="M${x},${y(0)} V${y(it.value) + rr} Q${x},${y(it.value)} ${x + rr},${y(it.value)} H${x + barW - rr} Q${x + barW},${y(it.value)} ${x + barW},${y(it.value) + rr} V${y(0)} Z" fill="url(#${gid})" class="bc"><title>${esc(it.title || it.label)}: ${inr(it.value)}</title></path>`;
     if (items.length <= 12) s += `<text x="${L + i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(it.label)}</text>`; });
   el.innerHTML = s + `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/></svg>`;
 }
-const kpis = list => `<div class="kpis">${list.map(([l, v, s, c]) => `<div class="kpi" style="--k:var(${c})"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("")}</div>`;
+const kpis = list => `<div class="kpis">${list.map(([l, v, s, c], i) => `<div class="kpi${i ? "" : " hero"}" style="--k:var(${c})"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("")}</div>`;
 
 // ------------------------------------------------------------------ navigation
 const TITLES = {expenses: "Expenses", lending: "Lending", investments: "Investments", family: "Family", more: "More"};
@@ -141,9 +143,35 @@ function render() {
 }
 
 // ================================================================== EXPENSES (private: my own Gmail script, never the family sheet)
-const CAT_COLOR = {"Food & dining": "--c1", "Shopping": "--c2", "Groceries": "--c3", "Travel": "--c4", "Health": "--c5", "Rent": "--c6",
-  "Bills & subscriptions": "--c7", "Education": "--c8"};
-const catColor = c => `var(${CAT_COLOR[c] || "--rest"})`;
+// Every spending category has its own colour slot; each theme (light and dark) supplies the palette (themes_build.py, CAT_PAL).
+const CAT_SLOTS = ["Food & dining", "Groceries", "Shopping", "Rent", "Travel", "Local transport", "Bills & subscriptions",
+  "Loans & EMI", "Entertainment", "Health", "Education", "Personal care", "Courier & other", "Small payments to people", "Other"];
+const CAT_COLOR = Object.fromEntries(CAT_SLOTS.map((c, i) => [c, `--cat-${i + 1}`]));
+const catColor = c => `var(${CAT_COLOR[c] || "--cat-15"})`;
+// Spending over time: one bar per day/week/month, stacked by category in the category colours.
+function stackedCols(el, items, label) {
+  if (!items.some(i => i.total)) { el.innerHTML = `<div class="sub">Nothing to show yet.</div>`; return; }
+  const W = Math.max(280, el.clientWidth || 320), H = 170, L = 40, R = 4, T = 8, B = 22, ph = H - T - B, max = Math.max(...items.map(i => i.total), 1);
+  const step = niceStep(max), top = Math.ceil(max / step) * step, bw = (W - L - R) / items.length, barW = Math.max(3, Math.min(26, bw * 0.66)), y = v => T + ph * (1 - v / top);
+  const gid = "s" + Math.random().toString(36).slice(2, 8);
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(label)}"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".45"/></linearGradient></defs>`;
+  for (let v = 0; v <= top + 1e-6; v += step) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/><text x="${L - 5}" y="${y(v) + 4}" text-anchor="end">${short(v)}</text>`;
+  const cap = (x, y0, y1, r) => `M${x},${y0} V${y1 + r} Q${x},${y1} ${x + r},${y1} H${x + barW - r} Q${x + barW},${y1} ${x + barW},${y1 + r} V${y0} Z`;
+  items.forEach((it, i) => {
+    const x = L + i * bw + (bw - barW) / 2, parts = it.parts.filter(p => p[1] > 0);
+    let base = 0;
+    parts.forEach(([c, v], j) => {
+      const y1 = y(base + v), y0 = y(base), gap = j ? 1.5 : 0, h = y0 - y1 - gap;
+      if (h > 0) s += j === parts.length - 1 ? `<path class="seg" d="${cap(x, y0 - gap, y1, Math.min(4, h, barW / 2))}" fill="${catColor(c)}"/>`
+        : `<rect class="seg" x="${x}" y="${y1}" width="${barW}" height="${h}" fill="${catColor(c)}"/>`;
+      base += v;
+    });
+    if (base > 0) s += `<path class="sheen" d="${cap(x, y(0), y(base), Math.min(4, y(0) - y(base), barW / 2))}" fill="url(#${gid})"><title>${esc(it.title)}: ${inr(base)}</title></path>`;
+    if (items.length <= 12) s += `<text x="${L + i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(it.label)}</text>`;
+  });
+  el.innerHTML = s + `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/></svg>`;
+}
 const EX_RANGES = [["month", "This month"], ["lastmonth", "Last month"], ["3m", "3 months"], ["12m", "12 months"], ["all", "All"]];
 const isoD = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 function exRange() {
@@ -180,8 +208,9 @@ function renderExpenses() {
   const days = Math.max(1, Math.round((new Date(lastD) - new Date(firstD)) / 864e5) + 1);
   const rows = exFiltered(all), nf = [S.fe.cat, S.fe.min, S.fe.kind !== "all", S.fe.showOff, S.fe.range === "custom"].filter(Boolean).length;
   const shown = rows.slice(0, S.fe.shown), skipped = Object.keys(ex.skipped).length;
-  let lastDate = "", list = "";
-  shown.forEach(t => { if (t.date !== lastDate) { list += `<div class="dhead">${d8(t.date)}</div>`; lastDate = t.date; } list += txRow(t); });
+  const days8 = {}; shown.forEach(t => { (days8[t.date] ||= []).push(t); });
+  const list = Object.entries(days8).map(([d, ts]) => { const sp = sumAmt(ts.filter(t => !t.ignored && isSpend(t)));
+    return `<div class="dhead"><span>${dayLabel(d)}</span><span>${sp ? inr(sp) : ""}</span></div><div class="grp">${ts.map(txRow).join("")}</div>`; }).join("");
   $("view").innerHTML = `${exStatusLine()}
     <div class="seg" id="exRange">${EX_RANGES.map(([v, l]) => `<button data-v="${v}" class="${S.fe.range === v ? "on" : ""}">${l}</button>`).join("")}</div>
     ${kpis([["Spent", inr(total), `${spend.length} payments${vs}`, "--c1"],
@@ -190,10 +219,10 @@ function renderExpenses() {
       ["Received", inr(sumAmt(credits)), `${credits.length} credits`, "--c3"],
       [`Above ${inr(thr)}`, String(large.length), inr(sumAmt(large)), "--c2"],
       ["Not counted", String(all.length - live.length), "left out of all totals", "--c8"]])}
-    <details class="card charts" ${S.chartsOpenE ? "open" : ""} id="eCharts"><summary>Charts <span class="chev">▾</span></summary>
-      <div class="sub" style="margin:10px 0 4px">Spending per ${days <= 45 ? "day" : days <= 200 ? "week" : "month"}</div><div id="eCol"></div>
-      <div class="sub" style="margin:14px 0 6px">By category (tap to filter)</div><div id="eCats"></div>
-      <div class="sub" style="margin:14px 0 6px">Top payees</div><div id="ePay"></div></details>
+    <details class="card charts" ${S.chartsOpenE ? "open" : ""} id="eCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody">
+      <div class="ctitle">Spending per ${days <= 45 ? "day" : days <= 200 ? "week" : "month"}</div><div id="eCol"></div>
+      <div class="cgrid"><div><div class="ctitle">By category · tap to filter</div><div id="eCats"></div></div>
+      <div><div class="ctitle">Top payees</div><div id="ePay"></div></div></div></div></details>
     <div class="bar"><input type="search" id="eq" placeholder="Search payee, amount, category…" value="${esc(S.fe.q)}">
       <button class="btn" id="eFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
     <div class="totals"><span>${rows.length} shown${S.fe.cat ? ` · <span class="tag sm on" id="eClr">${esc(S.fe.cat)} ✕</span>` : ""}</span>
@@ -219,12 +248,18 @@ function renderExpenses() {
 const exportLink = () => `<a href="#" id="eCsv">Export these as CSV</a>`;
 function exStatusLine() {
   const c = S.ex.cfg, t = c.exp_last_sync ? new Date(c.exp_last_sync).toLocaleString("en-IN", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "never";
-  const msg = S.exSyncing ? `⟳ Reading bank emails…${S.exLeft ? ` ${S.exLeft} left` : ""}` : S.exError ? `⚠ ${esc(S.exError)}` : `✓ Up to date · ${t}`;
-  return `<button class="status ${S.exError ? "warn" : ""}" id="exStatus" type="button">${msg}${S.exSyncing ? "" : ` <span class="sub">· tap to refresh</span>`}</button>`;
+  const msg = S.exSyncing ? `Reading bank emails…${S.exLeft ? ` ${S.exLeft} left` : ""}` : S.exError ? esc(S.exError) : `Up to date · ${t}`;
+  return `<button class="status ${S.exSyncing ? "busy" : S.exError ? "warn" : ""}" id="exStatus" type="button"><span>${msg}</span>${S.exSyncing ? "" : ` <span class="sub">Tap to refresh</span>`}</button>`;
 }
+function dayLabel(d) {
+  const t = today(), y = new Date(); y.setDate(y.getDate() - 1);
+  return d === t ? "Today" : d === isoD(y) ? "Yesterday" : new Date(d + "T00:00:00").toLocaleDateString("en-IN", {weekday: "short", day: "numeric", month: "short", year: d.slice(0, 4) === t.slice(0, 4) ? undefined : "numeric"});
+}
+const initials = s => (String(s || "?").replace(/[^A-Za-z0-9\s]/g, " ").trim().split(/\s+/).filter(w => !/^(mr|mrs|ms|dr|www|com|the)$/i.test(w)).slice(0, 2).map(w => w[0]).join("") || "₹").toUpperCase();
+const avColor = s => `var(--c${[...String(s || "")].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % 8 + 1})`;
 function txRow(t) {
   return `<button class="txr ${t.ignored ? "off" : ""}" data-tx="${esc(t.id)}">
-    <span class="sw" style="background:${catColor(t.category)};width:9px;height:34px;border-radius:5px"></span>
+    <i class="av" style="--a:${t.direction === "credit" ? "var(--good)" : CAT_COLOR[t.category] ? catColor(t.category) : "var(--ink-2)"}">${esc(initials(t.payee))}</i>
     <span class="mid"><span class="p">${esc(t.payee)}</span><span class="sub">${esc(t.category)} · ${esc(t.instrument)}${t.parser === "generic" ? ' · <span class="badge amber">please check</span>' : ""}${t.ignored ? ' · <span class="badge grey">not counted</span>' : ""}${S.ex.edits["payee_cat|" + t.payee.toLowerCase()]?.dirty || S.ex.edits["ignore_tx|" + t.id]?.dirty ? " · ⏳" : ""}</span></span>
     <span class="amt ${t.direction === "credit" ? "in" : ""}">${t.direction === "credit" ? "+" : ""}${inr(t.amount, t.amount % 1 ? 2 : 0)}</span></button>`;
 }
@@ -235,22 +270,24 @@ function exCharts(spend, first, last, days) {
   const buckets = [], cur = new Date((unit === "week" ? weekStart(first) : first) + "T00:00:00"), end = new Date(last + "T00:00:00");
   if (unit === "month") cur.setDate(1);
   while (cur <= end && buckets.length < 400) { buckets.push(unit === "month" ? isoD(cur).slice(0, 7) : isoD(cur)); if (unit === "month") cur.setMonth(cur.getMonth() + 1); else cur.setDate(cur.getDate() + (unit === "week" ? 7 : 1)); }
-  const by = Object.fromEntries(buckets.map(k => [k, 0])); spend.forEach(t => { const k = keyOf(t.date); if (k in by) by[k] += t.amount; });
+  const by = Object.fromEntries(buckets.map(k => [k, {}]));
+  spend.forEach(t => { const k = keyOf(t.date), c = CAT_COLOR[t.category] ? t.category : "Other"; if (k in by) by[k][c] = (by[k][c] || 0) + t.amount; });
   const lab = k => { const d = new Date((unit === "month" ? k + "-01" : k) + "T00:00:00");
     return unit === "month" ? d.toLocaleDateString("en-IN", {month: "narrow"}) : String(d.getDate()); };
   const long = k => { const d = new Date((unit === "month" ? k + "-01" : k) + "T00:00:00");
     return unit === "month" ? d.toLocaleDateString("en-IN", {month: "long", year: "numeric"}) : (unit === "week" ? "Week of " : "") + d.toLocaleDateString("en-IN", {day: "numeric", month: "short"}); };
-  columns($("eCol"), buckets.map(k => ({label: lab(k), title: long(k), value: by[k]})), "var(--c1)", "Spending over time");
+  stackedCols($("eCol"), buckets.map(k => ({label: lab(k), title: long(k), parts: CAT_SLOTS.map(c => [c, by[k][c] || 0]),
+    total: Object.values(by[k]).reduce((a, b) => a + b, 0)})), "Spending over time, by category");
   const cats = {}; spend.forEach(t => { const c = cats[t.category] ||= {n: 0, s: 0}; c.n++; c.s += t.amount; });
   const cl = Object.entries(cats).sort((a, b) => b[1].s - a[1].s), max = cl.length ? cl[0][1].s : 1, tot = sumAmt(spend) || 1;
   $("eCats").innerHTML = cl.length ? cl.map(([c, v]) => `<button class="crow ${S.fe.cat === c ? "sel" : ""}" data-c="${esc(c)}"><span class="sw" style="background:${catColor(c)}"></span>
-      <span class="nm">${esc(c)} <span class="sub">${v.n}</span></span><span class="trk"><span style="width:${Math.max(1, 100 * v.s / max)}%;background:${catColor(c)}"></span></span>
+      <span class="nm">${esc(c)} <span class="sub">${v.n}</span></span><span class="trk"><span style="width:${Math.max(1, 100 * v.s / max)}%;--cc:${catColor(c)}"></span></span>
       <span class="v">${inr(v.s)}<span class="sub"> ${(100 * v.s / tot).toFixed(0)}%</span></span></button>`).join("") : `<div class="sub">No spending in this period.</div>`;
   $("eCats").querySelectorAll(".crow").forEach(b => b.onclick = () => { S.fe.cat = S.fe.cat === b.dataset.c ? "" : b.dataset.c; S.fe.shown = 150; render(); });
-  const pay = {}; spend.forEach(t => { const p = pay[t.payee] ||= {n: 0, s: 0}; p.n++; p.s += t.amount; });
+  const pay = {}; spend.forEach(t => { const p = pay[t.payee] ||= {n: 0, s: 0, c: t.category}; p.n++; p.s += t.amount; });
   const pl = Object.entries(pay).sort((a, b) => b[1].s - a[1].s).slice(0, 8), pm = pl.length ? pl[0][1].s : 1;
   $("ePay").innerHTML = pl.map(([p, v]) => `<div class="crow"><span class="nm">${esc(p)} <span class="sub">${v.n}×</span></span>
-    <span class="trk"><span style="width:${Math.max(1, 100 * v.s / pm)}%;background:var(--c7)"></span></span><span class="v">${inr(v.s)}</span></div>`).join("") || `<div class="sub">No spending in this period.</div>`;
+    <span class="trk"><span style="width:${Math.max(1, 100 * v.s / pm)}%;--cc:${catColor(v.c)}"></span></span><span class="v">${inr(v.s)}</span></div>`).join("") || `<div class="sub">No spending in this period.</div>`;
 }
 function txSheet(id) {
   const t = S.ex.list().find(x => x.id === id); if (!t) return;
@@ -331,9 +368,9 @@ async function exSyncNow() {
   S.exSyncing = true; S.exLeft = 0; if (S.view === "expenses") render();
   try {
     const call = MM.makeClient(S.ex.cfg.exp_url, S.ex.cfg.exp_token, undefined, "expenses sheet");
-    const rep = await MM.expSync(S.ex, call, r => { S.exLeft = r.remaining || 0; const st = $("exStatus"); if (st) st.firstChild.textContent = `⟳ Reading bank emails… ${S.exLeft ? S.exLeft + " left" : ""}`; });
+    const rep = await MM.expSync(S.ex, call, r => { S.exLeft = r.remaining || 0; const st = $("exStatus"); if (st) st.firstChild.textContent = `Reading bank emails… ${S.exLeft ? S.exLeft + " left" : ""}`; });
     S.exError = ""; S.exErrorCode = "";
-    if (rep.added) toast(`${rep.added} new transaction(s)`);
+    if (rep.added || rep.busy) toast(`${rep.added ? rep.added + " new transaction(s). " : ""}${rep.busy ? "Gmail asked to slow down; the rest is read in a few minutes." : ""}`, rep.busy ? 4000 : 2000);
   } catch (e) { S.exError = e.code === "offline" ? "Offline: showing what's saved on this phone" : e.message; S.exErrorCode = e.code || "error"; }
   finally { S.exSyncing = false; S.exLeft = 0; if (S.view === "expenses") render(); }
 }
@@ -368,9 +405,9 @@ function renderLending() {
     <div class="bar"><input type="search" id="lq" placeholder="Search borrower, middleman, tag…" value="${esc(S.fl.q)}">
       <button class="btn" id="lFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
     <div class="totals"><span>${rows.length} loan(s) · sorted by ${LOAN_SORTS[S.fl.sort][0].toLowerCase()}</span><span>to collect <b>${inr(sum("outstanding", open) + dueNow)}</b></span></div>
-    ${all.length ? `<details class="card charts" ${S.chartsOpenL ? "open" : ""} id="lCharts"><summary>Charts <span class="chev">▾</span></summary>
-      <div class="sub" style="margin:10px 0 4px">Interest received per month</div><div id="lCol"></div>
-      <div class="sub" style="margin:12px 0 6px">To collect, by middleman</div><div id="lDonut"></div></details>` : ""}
+    ${all.length ? `<details class="card charts" ${S.chartsOpenL ? "open" : ""} id="lCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody cgrid">
+      <div><div class="ctitle">Interest received per month</div><div id="lCol"></div></div>
+      <div><div class="ctitle">To collect, by middleman</div><div id="lDonut"></div></div></div></details>` : ""}
     <div id="lList">${rows.map(loanCard).join("") || (all.length ? `<div class="empty"><b>No loans match</b>Change the filters or Open/Closed.</div>`
       : `<div class="empty"><b>No loans yet</b>Tap <b>+</b> to record money you have given on interest.${familyOn() ? "" : "<br><br>To share with family, open the Family tab."}</div>`)}</div>`;
   if (all.length) {
@@ -391,13 +428,13 @@ function activeLoanFilters() { const f = S.fl; return [f.owner, f.middleman, f.f
 function loanCard(l) {
   const od = isOverdue(l);
   const last = l.last_payment ? (l.days_since_payment <= 0 ? "paid today" : `paid ${l.days_since_payment}d ago`) : `no payment yet · ${l.days_since_payment}d`;
-  return `<button class="item" data-id="${esc(l.id)}">
+  return `<button class="item" data-id="${esc(l.id)}"><i class="av" style="--a:${avColor(l.borrower)}">${esc(initials(l.borrower))}</i><div class="ib">
     <div class="row"><span class="t">${esc(l.borrower)}${lock(l)}</span><span class="big">${inr(l.total_due)}</span></div>
     <div class="row sub"><span>${l.middleman ? `via ${esc(l.middleman)}` : "direct"} · ${esc(ownerOf(l))}'s money${waiting(l)}</span><span>to collect</span></div>
     <div class="mini"><span>Lent <b>${inr(l.lent)}</b></span><span>${pct(l.rate)}/${l.rate_unit === "month" ? "mo" : "yr"}</span>
-      <span>Interest due <b style="color:${l.interest_due > 0.5 ? "var(--c5)" : "var(--good)"}">${l.interest_due < -0.5 ? "−" + inr(-l.interest_due) + " adv." : inr(l.interest_due)}</b></span>
+      <span>Interest due <b ${l.interest_due > 0.5 ? `class="due"` : `style="color:var(--good)"`}>${l.interest_due < -0.5 ? "−" + inr(-l.interest_due) + " adv." : inr(l.interest_due)}</b></span>
       ${l.status === "closed" ? `<span class="badge grey">Closed ${d8(l.closed_date)}</span>` : `<span class="badge ${od ? "red" : "green"}">${last}</span>`}</div>
-    ${tagsOf(l.tags).length ? `<div style="margin-top:6px">${tagsOf(l.tags).map(t => `<span class="tag sm">${esc(t)}</span>`).join("")}</div>` : ""}</button>`;
+    ${tagsOf(l.tags).length ? `<div style="margin-top:6px">${tagsOf(l.tags).map(t => `<span class="tag sm">${esc(t)}</span>`).join("")}</div>` : ""}</div></button>`;
 }
 function loanFilterSheet(all) {
   const f = S.fl;
@@ -457,7 +494,7 @@ function loanDetail(id) {
     <div class="hint"><b>${esc(ownerOf(l))}'s money</b> · ${l.middleman ? `via <b>${esc(l.middleman)}</b> · ` : ""}${pct(l.rate)} per ${l.rate_unit} (${pct(l.yearly_rate)} a year) · lent ${d8(l.start_date)}</div>
     ${metaLine(l)}
     <div class="sum2">
-      <div><small>Total to collect</small><b>${inr(l.total_due, 2)}</b></div><div><small>Interest due now</small><b style="color:var(--c5)">${l.interest_due < 0 ? "−" + inr(-l.interest_due, 2) + " adv." : inr(l.interest_due, 2)}</b></div>
+      <div><small>Total to collect</small><b>${inr(l.total_due, 2)}</b></div><div><small>Interest due now</small><b class="due">${l.interest_due < 0 ? "−" + inr(-l.interest_due, 2) + " adv." : inr(l.interest_due, 2)}</b></div>
       <div><small>Principal outstanding</small><b>${inr(l.outstanding, 2)}</b></div><div><small>Interest received</small><b style="color:var(--good)">${inr(l.interest_paid, 2)}</b></div>
       <div><small>Total lent</small><b>${inr(l.lent, 2)}</b></div><div><small>Interest / month now</small><b>${inr(l.monthly_interest, 2)}</b></div></div>
     ${closed ? "" : `<div class="acts" style="margin-top:0"><button value="interest" class="btn primary grow" formnovalidate>+ Interest received</button><button value="repayment" class="btn grow" formnovalidate>Money returned</button></div>`}
@@ -542,9 +579,9 @@ function renderInvestments() {
     <div class="bar"><input type="search" id="iq" placeholder="Search name, bank, holder…" value="${esc(S.fi.q)}">
       <button class="btn" id="iFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
     <div class="totals"><span>${rows.length} shown · ${INV_SORTS[S.fi.sort][0].toLowerCase()}</span><span>value <b>${inr(rows.reduce((a, i) => a + i.value_today, 0))}</b></span></div>
-    ${all.length ? `<details class="card charts" ${S.chartsOpenI ? "open" : ""} id="iCharts"><summary>Charts <span class="chev">▾</span></summary>
-      <div class="row" style="margin:10px 0 6px"><span class="sub">Where it is</span>${sel("by", [["institution", "By bank"], ["kind", "By type"], ["holder", "By holder"], ["owner", "By whose money"]], S.fi.by).replace("<select", '<select id="iBy" style="border:1px solid var(--line);border-radius:8px;padding:4px;background:var(--surface)"')}</div>
-      <div id="iDonut"></div><div class="sub" style="margin:12px 0 4px">Maturing in the next 12 months</div><div id="iCol"></div></details>` : ""}
+    ${all.length ? `<details class="card charts" ${S.chartsOpenI ? "open" : ""} id="iCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody cgrid">
+      <div><div class="row" style="align-items:center"><span class="ctitle">Where it is</span>${sel("by", [["institution", "By bank"], ["kind", "By type"], ["holder", "By holder"], ["owner", "By whose money"]], S.fi.by).replace("<select", '<select id="iBy" class="minisel"')}</div>
+      <div id="iDonut"></div></div><div><div class="ctitle">Maturing in the next 12 months</div><div id="iCol"></div></div></div></details>` : ""}
     <div id="iList">${rows.map(invCard).join("") || (all.length ? `<div class="empty"><b>No investments match</b>Change the filters.</div>`
       : `<div class="empty"><b>No investments yet</b>Tap <b>+</b> to add an FD; value today is worked out automatically.</div>`)}</div>`;
   if (all.length) {
@@ -567,11 +604,11 @@ function invCard(i) {
   const st = invState(i);
   const badge = st === "closed" ? `<span class="badge grey">Closed</span>` : st === "matured" ? `<span class="badge amber">Matured</span>`
     : i.days_left != null ? `<span class="badge ${i.days_left <= 30 ? "red" : i.days_left <= 90 ? "amber" : "green"}">${i.days_left} days left</span>` : `<span class="badge blue">Open-ended</span>`;
-  return `<button class="item" data-id="${esc(i.id)}">
+  return `<button class="item" data-id="${esc(i.id)}"><i class="av" style="--a:${avColor(i.institution || i.name)}">${esc(initials(i.institution || i.name))}</i><div class="ib">
     <div class="row"><span class="t">${esc(i.name)}${lock(i)}</span><span class="big">${inr(i.value_today)}</span></div>
     <div class="row sub"><span>${esc([i.institution, i.holder].filter(Boolean).join(" · ") || i.kind)} · ${esc(ownerOf(i))}'s${waiting(i)}</span><span>value today</span></div>
     <div class="mini"><span>Invested <b>${inr(i.principal)}</b></span><span>${pct(i.rate)} ${i.payout === "payout" ? "paid out" : i.compounding}</span>
-      <span style="color:var(--good)">+${inr(i.interest_earned)}</span>${i.maturity_value != null ? `<span>At maturity <b>${inr(i.maturity_value)}</b></span>` : ""}${badge}</div></button>`;
+      <span style="color:var(--good)">+${inr(i.interest_earned)}</span>${i.maturity_value != null ? `<span>At maturity <b>${inr(i.maturity_value)}</b></span>` : ""}${badge}</div></div></button>`;
 }
 function invFilterSheet(all) {
   const f = S.fi;
@@ -683,7 +720,7 @@ function renderFamily() {
       ${members().map(m => `<div class="row" style="padding:9px 0;border-bottom:1px solid var(--line)"><span>${esc(m.name)} ${m.name === c.my_name ? `<span class="badge blue">you</span>` : ""}
         ${m.active ? "" : `<span class="badge grey">disabled</span>`}</span><span>${m.name !== c.my_name ? `<button class="btn sm" data-mset="${esc(m.id)}" data-on="${m.active ? 0 : 1}">${m.active ? "Disable" : "Enable"}</button>` : ""}
         <button class="btn sm" data-mreset="${esc(m.id)}" data-name="${esc(m.name)}">New code</button></span></div>`).join("")}
-      <form id="af" class="bar" style="margin-top:12px"><input type="search" name="name" placeholder="New member's name" required style="flex:1;border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--surface)"><button class="btn" type="submit">Add</button></form></div>
+      <form id="af" class="bar" style="margin-top:12px"><input name="name" placeholder="New member's name" required autocomplete="off"><button class="btn" type="submit">Add</button></form></div>
     <button class="btn danger" id="fd" style="width:100%">Disconnect this phone</button>`;
   $("fs").onclick = async () => { await syncNow(); render(); toast(S.error ? "⚠ " + S.error : "Synced"); };
   $("fa").onclick = () => historySheet("", "Recent family activity");
@@ -733,7 +770,12 @@ async function connect(url, token) {
 function renderMore() {
   const c = S.store.cfg;
   const xs = S.ex.settings();
+  const th = window.MMTheme ? MMTheme.get() : "auto";
   $("view").innerHTML = `
+    <div class="card"><b>Theme</b><p class="hint">Every theme has a light and a dark version (left / right in each preview).</p>
+      <div id="thmPick">${window.MMTheme ? MMTheme.pickerHtml() : ""}</div>
+      <p class="hint" style="margin-top:14px">Light or dark: Automatic follows your phone's setting.</p>
+      <div class="seg" id="thSeg" style="margin:0">${[["auto", "Automatic"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button type="button" data-v="${v}" class="${th === v ? "on" : ""}">${l}</button>`).join("")}</div></div>
     <div class="card"><b>Expenses (private)</b>${S.ex.linked()
       ? `<p class="hint">Linked to your own "My expenses" sheet · ${Object.keys(S.ex.tx).length} transactions. Settings below apply on all your devices.</p>
         <form id="xsf"><div class="fields">${field("Bank alert senders (comma separated)", inp("senders", (xs.senders || []).join(", ")), "full")}
@@ -742,15 +784,18 @@ function renderMore() {
           <div class="err" id="xsErr"></div><div class="acts"><button class="btn primary">Save</button><button type="button" class="btn danger" id="xUnlink">Unlink this phone</button></div></form>`
       : `<p class="hint">Not linked. Open the Expenses tab to link your private "My expenses" sheet.</p>`}</div>
     ${familyOn() ? "" : `<div class="card"><b>Your name</b><p class="hint">Shown as "who added" on entries. When you connect to the family sheet, your member name is used.</p>
-      <form id="nf" class="bar"><input name="n" value="${esc(c.my_name || "")}" placeholder="Your name" style="flex:1;border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--surface)"><button class="btn">Save</button></form></div>`}
+      <form id="nf" class="bar"><input name="n" value="${esc(c.my_name || "")}" placeholder="Your name"><button class="btn">Save</button></form></div>`}
     <div class="card"><b>Values as of</b><p class="hint">See balances and FD values on any date (default: today).</p>
-      <div class="bar"><input type="date" id="asofI" value="${esc(S.asof || today())}" style="flex:1;border:1px solid var(--line);border-radius:12px;padding:9px;background:var(--surface)"><button class="btn" id="asofR">Today</button></div></div>
+      <div class="bar"><input type="date" id="asofI" value="${esc(S.asof || today())}"><button class="btn" id="asofR">Today</button></div></div>
     <div class="card"><b>App lock</b><p class="hint">${c.lock ? "On: a PIN is needed to open the app." : "Off. Set a PIN so others can't open your money details."}</p>
       <div class="acts" style="margin-top:0">${c.lock ? `<button class="btn" id="lkOff">Turn off</button><button class="btn" id="lkChange">Change PIN</button>${c.lock.cred ? "" : `<button class="btn" id="lkBio">Add fingerprint / Face ID</button>`}`
         : `<button class="btn primary" id="lkOn">Set a PIN</button>`}</div></div>
     <div class="card"><b>Export &amp; backup</b><p class="hint">CSV files open in Excel or Sheets. A backup holds all Investments &amp; Lending (same file as the laptop's Backup button).</p>
       <div class="acts" style="margin-top:0"><button class="btn" id="exL">Loans CSV</button><button class="btn" id="exI">Investments CSV</button><button class="btn" id="bk">Backup</button><button class="btn" id="rs">Restore…</button></div></div>
     <div class="card"><b>About</b><p class="hint">Money Manager ${APP_VERSION} · data stays on this phone${familyOn() ? " and in your family Google Sheet" : ""}. Interest: FDs compound as chosen; lending is simple interest per day (2%/month = 24%/year).</p></div>`;
+  $("thSeg").onclick = e => { const b = e.target.closest("button"); if (!b || !window.MMTheme) return;
+    MMTheme.set(b.dataset.v); $("thSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); };
+  $("thmPick").onclick = e => { const b = e.target.closest(".thm"); if (b && window.MMTheme) { MMTheme.setStyle(b.dataset.s); toast(`${b.querySelector("b").textContent.replace(" ✓", "")} theme`, 1500); } };
   if ($("xsf")) $("xsf").onsubmit = async e => { e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target)), split = v => v.split(",").map(s => s.trim()).filter(Boolean);
     try {

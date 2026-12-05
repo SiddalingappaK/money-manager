@@ -492,11 +492,12 @@ class ExpenseStore {
 
 /** Phone ↔ my Gmail script: read new bank emails, upload my choices, download everything new. */
 async function expSync(store, call, onProgress = () => {}, maxScans = 40) {
-  const report = {read: 0, added: 0, pushed: 0, pulled: 0, more: false};
+  const report = {read: 0, added: 0, pushed: 0, pulled: 0, more: false, busy: false};
   for (let i = 0; i < maxScans; i++) {
     const r = await call("scan", {budget_ms: 20000});
     report.read += r.processed || 0; report.added += r.added || 0; report.more = !!r.more;
     onProgress(r);
+    if (r.busy) { report.busy = true; break; }  // Gmail asked to slow down: the rest is read on a later sync
     if (!r.more) break;
   }
   const edits = store.pendingEdits();
