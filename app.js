@@ -10,7 +10,7 @@ const d8 = s => s ? new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: 
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.3.4";
+const APP_VERSION = "1.3.5";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -96,6 +96,9 @@ $("syncPill").onclick = () => S.view === "expenses" ? toast("Your expenses stay 
   : familyOn() ? (syncNow(), toast("Syncing with the family sheet…", 1500)) : go("family");
 
 // ------------------------------------------------------------------ charts
+// Chart sections start open; if you close one, the phone remembers that (per page).
+const chartsOpen = k => { try { return localStorage.getItem("mm_charts_" + k) !== "0"; } catch (e) { return true; } };
+const setChartsOpen = (k, open) => { try { localStorage.setItem("mm_charts_" + k, open ? "1" : "0"); } catch (e) {} };
 function colorMap(labels) { const m = {}; uniq(labels).forEach((l, i) => m[l] = i < 7 ? `var(--c${i + 1})` : "var(--rest)"); return m; }
 function niceStep(max, ticks = 4) { const raw = max / ticks, p = 10 ** Math.floor(Math.log10(raw || 1)); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= raw) return m * p; return 10 * p; }
 function donut(el, items, centerLabel) {
@@ -219,7 +222,7 @@ function renderExpenses() {
       ["Received", inr(sumAmt(credits)), `${credits.length} credits`, "--c3"],
       [`Above ${inr(thr)}`, String(large.length), inr(sumAmt(large)), "--c2"],
       ["Not counted", String(all.length - live.length), "left out of all totals", "--c8"]])}
-    <details class="card charts" ${S.chartsOpenE ? "open" : ""} id="eCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody">
+    <details class="card charts" ${chartsOpen("E") ? "open" : ""} id="eCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody">
       <div class="ctitle">Spending per ${days <= 45 ? "day" : days <= 200 ? "week" : "month"}</div><div id="eCol"></div>
       <div class="cgrid"><div><div class="ctitle">By category · tap to filter</div><div id="eCats"></div></div>
       <div><div class="ctitle">Top payees</div><div id="ePay"></div></div></div></div></details>
@@ -234,7 +237,7 @@ function renderExpenses() {
       ${exportLink()}</div>`;
   exCharts(spend, firstD, lastD, days);
   $("exStatus").onclick = () => { if (!S.exSyncing) exSyncNow(); };
-  $("eCharts").ontoggle = e => { S.chartsOpenE = e.target.open; };
+  $("eCharts").ontoggle = e => setChartsOpen("E", e.target.open);
   $("exRange").onclick = e => { const b = e.target.closest("button"); if (b) { S.fe.range = b.dataset.v; S.fe.shown = 150; render(); } };
   $("eq").oninput = e => { S.fe.q = e.target.value; S.fe.shown = 150; const pos = e.target.selectionStart; renderExpenses(); const q = $("eq"); q.focus(); q.setSelectionRange(pos, pos); };
   $("eFilt").onclick = exFilterSheet;
@@ -405,7 +408,7 @@ function renderLending() {
     <div class="bar"><input type="search" id="lq" placeholder="Search borrower, middleman, tag…" value="${esc(S.fl.q)}">
       <button class="btn" id="lFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
     <div class="totals"><span>${rows.length} loan(s) · sorted by ${LOAN_SORTS[S.fl.sort][0].toLowerCase()}</span><span>to collect <b>${inr(sum("outstanding", open) + dueNow)}</b></span></div>
-    ${all.length ? `<details class="card charts" ${S.chartsOpenL ? "open" : ""} id="lCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody cgrid">
+    ${all.length ? `<details class="card charts" ${chartsOpen("L") ? "open" : ""} id="lCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody cgrid">
       <div><div class="ctitle">Interest received per month</div><div id="lCol"></div></div>
       <div><div class="ctitle">To collect, by middleman</div><div id="lDonut"></div></div></div></details>` : ""}
     <div id="lList">${rows.map(loanCard).join("") || (all.length ? `<div class="empty"><b>No loans match</b>Change the filters or Open/Closed.</div>`
@@ -417,7 +420,7 @@ function renderLending() {
     const mids = {}; open.forEach(l => { const k = l.middleman || "(direct)"; mids[k] = (mids[k] || 0) + l.total_due; });
     const cm = colorMap(all.map(l => l.middleman || "(direct)"));
     donut($("lDonut"), Object.entries(mids).sort((a, b) => b[1] - a[1]).map(([l, v]) => ({label: l, value: v, color: cm[l]})), "To collect");
-    $("lCharts").ontoggle = e => { S.chartsOpenL = e.target.open; };
+    $("lCharts").ontoggle = e => setChartsOpen("L", e.target.open);
   }
   $("lStatus").onclick = e => { const b = e.target.closest("button"); if (b) { S.fl.status = b.dataset.v; render(); } };
   $("lq").oninput = e => { S.fl.q = e.target.value; const pos = e.target.selectionStart; renderLending(); const q = $("lq"); q.focus(); q.setSelectionRange(pos, pos); };
@@ -579,7 +582,7 @@ function renderInvestments() {
     <div class="bar"><input type="search" id="iq" placeholder="Search name, bank, holder…" value="${esc(S.fi.q)}">
       <button class="btn" id="iFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
     <div class="totals"><span>${rows.length} shown · ${INV_SORTS[S.fi.sort][0].toLowerCase()}</span><span>value <b>${inr(rows.reduce((a, i) => a + i.value_today, 0))}</b></span></div>
-    ${all.length ? `<details class="card charts" ${S.chartsOpenI ? "open" : ""} id="iCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody cgrid">
+    ${all.length ? `<details class="card charts" ${chartsOpen("I") ? "open" : ""} id="iCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody cgrid">
       <div><div class="row" style="align-items:center"><span class="ctitle">Where it is</span>${sel("by", [["institution", "By bank"], ["kind", "By type"], ["holder", "By holder"], ["owner", "By whose money"]], S.fi.by).replace("<select", '<select id="iBy" class="minisel"')}</div>
       <div id="iDonut"></div></div><div><div class="ctitle">Maturing in the next 12 months</div><div id="iCol"></div></div></div></details>` : ""}
     <div id="iList">${rows.map(invCard).join("") || (all.length ? `<div class="empty"><b>No investments match</b>Change the filters.</div>`
@@ -593,7 +596,7 @@ function renderInvestments() {
     columns($("iCol"), months.map(k => { const d = new Date(k + "-01T00:00:00"); return {label: d.toLocaleDateString("en-IN", {month: "narrow"}),
       title: d.toLocaleDateString("en-IN", {month: "long", year: "numeric"}), value: live.filter(i => (i.maturity_date || "").slice(0, 7) === k).reduce((a, i) => a + i.maturity_value, 0)}; }), "var(--c7)", "Maturity value");
     $("iBy").onchange = e => { S.fi.by = e.target.value; render(); };
-    $("iCharts").ontoggle = e => { S.chartsOpenI = e.target.open; };
+    $("iCharts").ontoggle = e => setChartsOpen("I", e.target.open);
   }
   $("iStatus").onclick = e => { const b = e.target.closest("button"); if (b) { S.fi.status = b.dataset.v; render(); } };
   $("iq").oninput = e => { S.fi.q = e.target.value; const pos = e.target.selectionStart; renderInvestments(); const q = $("iq"); q.focus(); q.setSelectionRange(pos, pos); };
