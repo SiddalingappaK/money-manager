@@ -10,7 +10,7 @@ const d8 = s => s ? new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: 
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.3.6";
+const APP_VERSION = "1.3.7";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -33,7 +33,12 @@ function openSheet(html, onSubmit, onReady) {
   const d = $("sheet"), f = $("sheetForm");
   f.innerHTML = html; sheetSubmit = onSubmit; sheetFor = sheetNext; sheetNext = null;
   f.scrollTop = 0;
+  // A dialog focuses its first control when it opens, and on iPhone a focused list opens its
+  // picker at once. Point the opening focus at the title instead, so nothing opens until tapped.
+  const head = f.querySelector("h2") || f;
+  head.tabIndex = -1; head.autofocus = true;
   if (!d.open) d.showModal();
+  if (document.activeElement !== head) head.focus({preventScroll: true});
   onReady?.(f);
 }
 const closeSheet = () => $("sheet").open && $("sheet").close();
@@ -862,7 +867,7 @@ async function shareFile(name, text, type) {
 function shareCsv(name, headers, rows) {
   const q = v => { let s = String(v ?? "");
     if (typeof v === "string" && /^[=+@\t\r]|^-[^\d.]/.test(s)) s = "'" + s;  // text that Excel/Sheets would run as a formula
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   return shareFile(name, "﻿" + [headers, ...rows].map(r => r.map(q).join(",")).join("\r\n"), "text/csv");
 }
 function restoreFlow() {

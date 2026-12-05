@@ -2,6 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- Only this app's own files, and the one inline script below (by its hash), may run; it talks only to Google Apps Script.
+     If you edit that inline script, update its sha256 here (tests/core_test.html checks it). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-+LYW6yFHtZ3jC3q4XwjXDNWt3YIa61BHhfC+9CiSf6k='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" id="themeColor" content="#08090e">
 <script>
@@ -160,7 +164,7 @@
   .bar input[type=search] { background: var(--surface) no-repeat 13px 50% / 17px
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23858aa0' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E"); }
   .bar input[type=date], .bar input:not([type]) { padding-left: 14px; }
-  .bar input:focus, .fields input:focus, .fields select:focus, .fields textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); outline: none; }
+  .bar input:focus, .fields input:not([type=checkbox]):focus,.fields select:focus, .fields textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); outline: none; }
   .btn { border: 1px solid var(--line); background: var(--surface); border-radius: var(--r-sm); padding: 10px 15px; font-weight: 650; font-size: 14px;
     box-shadow: var(--shadow); transition: background .15s, transform .1s; }
   .btn:hover { background: var(--hover); } .btn:active { transform: scale(.98); }
@@ -228,13 +232,26 @@
   .sheet form { padding: 8px 18px calc(20px + var(--safe-b)); }
   .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--axis); margin: 10px auto 6px; }
   .sheet h2 { font-size: 21px; margin: 6px 0 12px; font-weight: 750; letter-spacing: -0.02em; }
+  .sheet h2:focus, #sheetForm:focus { outline: none; }
   .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 12px; }
   .fields .full { grid-column: 1 / -1; }
   .fields label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
-  .fields input, .fields select, .fields textarea { width: 100%; border: 1px solid var(--line-2); background: var(--surface-2); border-radius: var(--r-sm); padding: 12px 12px; font-size: 16px; font-weight: 450; transition: border-color .15s, box-shadow .15s; }
+  .fields input:not([type=checkbox]):not([type=radio]), .fields select, .fields textarea { width: 100%; border: 1px solid var(--line-2); background: var(--surface-2); border-radius: var(--r-sm); padding: 12px 12px; font-size: 16px; font-weight: 450; transition: border-color .15s, box-shadow .15s; }
   .fields textarea { min-height: 64px; }
   .check { flex-direction: row !important; align-items: center; gap: 10px !important; font-size: 15px !important; font-weight: 500 !important; color: var(--ink) !important; padding: 6px 0; }
-  .check input[type=checkbox] { width: 22px !important; height: 22px; flex: none; accent-color: var(--accent); margin: 0; padding: 0 !important; }
+  /* one drawn tick-box for every theme and every browser (iOS draws its own native box differently) */
+  input[type=checkbox] { -webkit-appearance: none; appearance: none; box-sizing: border-box; width: 22px; height: 22px; flex: none; margin: 0; padding: 0;
+    display: inline-grid; place-content: center; border-radius: 7px; border: 2px solid var(--muted); background: var(--surface); box-shadow: none; cursor: pointer;
+    transition: background-color .15s, border-color .15s; }
+  input[type=checkbox]::before { content: ""; width: 12px; height: 12px; background: var(--check-ink, #fff); transform: scale(0); transition: transform .12s ease-out;
+    clip-path: polygon(12% 50%, 0 63%, 40% 100%, 100% 22%, 87% 10%, 39% 74%); }
+  input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
+  input[type=checkbox]:checked::before { transform: scale(1); }
+  input[type=checkbox]:disabled { opacity: .5; cursor: default; }
+  html[data-style="brutal"] input[type=checkbox] { border-radius: 3px; border-color: var(--ink); }
+  @media (prefers-color-scheme: dark) { html[data-style="brutal"]:not([data-theme="light"]) { --check-ink: #000; } }
+  html[data-style="brutal"][data-theme="dark"] { --check-ink: #000; }
+  @media (prefers-reduced-motion: reduce) { input[type=checkbox], input[type=checkbox]::before { transition: none; } }
   /* a tick-box option inside a form: box and words on one line, framed like the other fields */
   .fields .check { min-height: 49px; padding: 8px 12px; cursor: pointer; line-height: 1.35;
     background: var(--t-input-bg, var(--surface-2)); border: var(--t-input-border, 1px solid var(--line-2)); border-radius: var(--t-radius-sm, var(--r-sm)); }
@@ -654,7 +671,7 @@
   html[data-style] .btn.primary, html[data-style] .fab { background: var(--t-primary-bg, var(--hero)); color: var(--t-primary-ink, #fff);
     border: var(--t-primary-border, 0); box-shadow: var(--t-primary-shadow, none); }
   html[data-style] .fab svg { stroke: var(--t-primary-ink, #fff); }
-  html[data-style] .bar input, html[data-style] .fields input, html[data-style] .fields select, html[data-style] .fields textarea, html[data-style] .minisel {
+  html[data-style] .bar input, html[data-style] .fields input:not([type=checkbox]):not([type=radio]), html[data-style] .fields select, html[data-style] .fields textarea, html[data-style] .minisel {
     background-color: var(--t-input-bg, var(--surface)); border: var(--t-input-border, 1px solid var(--line)); box-shadow: var(--t-input-shadow, none);
     border-radius: var(--t-radius-sm, var(--r-sm)); }
   html[data-style] nav.tabs { background: var(--t-nav-bg, var(--surface)); border-color: var(--t-nav-line, var(--line)); }
