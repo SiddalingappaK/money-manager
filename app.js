@@ -10,7 +10,7 @@ const d8 = s => s ? new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: 
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.3.5";
+const APP_VERSION = "1.3.6";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -28,10 +28,10 @@ const ownerOf = r => r.owner || r.created_by || myName();
 
 // ------------------------------------------------------------------ toast / sheet
 function toast(msg, ms = 2800) { const t = $("toast"); t.textContent = msg; t.classList.remove("hidden"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.add("hidden"), ms); }
-let sheetSubmit = null;
+let sheetSubmit = null, sheetFor = null, sheetNext = null;  // which loan/investment the open sheet is about (set via sheetNext before openSheet)
 function openSheet(html, onSubmit, onReady) {
   const d = $("sheet"), f = $("sheetForm");
-  f.innerHTML = html; sheetSubmit = onSubmit;
+  f.innerHTML = html; sheetSubmit = onSubmit; sheetFor = sheetNext; sheetNext = null;
   f.scrollTop = 0;
   if (!d.open) d.showModal();
   onReady?.(f);
@@ -70,17 +70,34 @@ async function commit(fn, okMsg) {
 }
 let syncTimer = null;
 function scheduleSync(ms = 2500) { if (!familyOn()) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, ms); }
+// A fingerprint of the shared data, to tell after a sync whether anything on screen must change.
+const dataSig = () => JSON.stringify([S.store.data.loans, S.store.data.investments, S.store.data.payments]);
 async function syncNow() {
   if (!familyOn() || S.syncing) return;
   S.syncing = true; renderPill();
+  const sig = dataSig();
   try {
     const call = MM.makeClient(S.store.cfg.family_url, S.store.cfg.family_token);
     const rep = await MM.sync(S.store, call);
     S.error = ""; S.errorCode = "";
     if (rep.conflicts.length || rep.errors.length) { S.conflicts = [...rep.conflicts, ...rep.errors, ...S.conflicts].slice(0, 30); toast("⚠ " + (rep.conflicts[0] || rep.errors[0]), 9000); }
-    if (rep.pulled || rep.removed || rep.pushed) render();
   } catch (e) { S.error = e.message; S.errorCode = e.code || "error"; }
-  finally { S.syncing = false; renderPill(); }
+  finally {
+    S.syncing = false;
+    if (dataSig() !== sig) refreshAfterSync(); else renderPill();  // any change at all (new, edited, deleted, conflict): redraw
+  }
+}
+// Redraw the page and any open window about a loan or investment, without disturbing what you are typing.
+function refreshAfterSync() {
+  const w = $("sheet").open ? sheetFor : null, active = document.activeElement;
+  const typing = active && active.matches?.("main input, main textarea") ? {name: active.id, pos: active.selectionStart} : null;
+  const y = scrollY;
+  render(); scrollTo(0, y);
+  if (typing?.name && $(typing.name)) { const el = $(typing.name); el.focus(); try { el.setSelectionRange(typing.pos, typing.pos); } catch (e) {} }
+  if (!w) return;
+  const row = S.store.data[w.table]?.[w.id];
+  if (!row || row.deleted) { closeSheet(); toast(`“${w.label}” was deleted on another device`, 6000); return; }
+  if (w.live) { const f = $("sheetForm"), top = f.scrollTop; w.live(); f.scrollTop = top; }  // detail views have nothing typed in them
 }
 function renderPill() {
   const p = $("syncPill");
@@ -467,6 +484,7 @@ function metaLine(r) {
 }
 function loanSheet(l = null) {
   const v = Object.assign({rate_unit: "month", start_date: today()}, l || {}), rows = S.store.listLoans(asof());
+  if (l) sheetNext = {table: "loans", id: l.id, label: `Loan to ${l.borrower}`};
   openSheet(`<h2>${l ? "Edit loan" : "Lend money"}</h2><div class="fields">
     ${field("Given to (borrower)", inp("borrower", v.borrower, 'required list="dlB" autocomplete="off"'), "full")}
     ${field("Amount lent (₹)", inp("principal", v.principal, 'required inputmode="decimal"'))}${field("Date lent", inp("start_date", v.start_date, 'type="date" required'))}
@@ -489,6 +507,7 @@ function loanSheet(l = null) {
 function loanDetail(id) {
   let det; try { det = S.store.loanDetail(id, asof()); } catch (e) { closeSheet(); return toast(e.message); }
   const l = det.loan, closed = l.status === "closed", KN = {interest: "Interest received", repayment: "Money returned", topup: "Lent more"};
+  sheetNext = {table: "loans", id: l.id, label: `Loan to ${l.borrower}`, live: () => loanDetail(id)};
   const ledger = [`<div class="e"><div class="row"><span><span class="badge blue">Lent</span> ${d8(l.start_date)}</span><b>${inr(l.principal, 2)}</b></div></div>`]
     .concat(det.payments.map(p => `<div class="e"><div class="row"><span><span class="badge ${p.kind === "interest" ? "green" : p.kind === "repayment" ? "amber" : "blue"}">${KN[p.kind]}</span> ${d8(p.date)}</span>
       <span><b>${inr(p.amount, 2)}</b><button class="x" data-del="${esc(p.id)}" type="button" aria-label="Delete entry">✕</button></span></div>
@@ -529,6 +548,7 @@ function paySheet(l, kind) {
   const help = {interest: `Interest due now: <b>${inr(Math.max(0, l.interest_due), 2)}</b>. More than that is kept as advance.`,
     repayment: `Pays interest due (${inr(Math.max(0, l.interest_due), 2)}) first, then principal (${inr(l.outstanding, 2)}). Full settlement today: <b>${inr(l.total_due, 2)}</b>.`,
     topup: `Adds to the principal from this date at ${pct(l.rate)} per ${l.rate_unit}.`}[kind];
+  sheetNext = {table: "loans", id: l.id, label: `Loan to ${l.borrower}`};
   openSheet(`<h2>${title}</h2><div class="hint">${esc(l.borrower)} · ${help}</div><div class="fields">
     ${field("Amount (₹)", inp("amount", kind === "interest" ? Math.max(0, l.interest_due).toFixed(2) : "", 'required inputmode="decimal"'))}
     ${field("Date", inp("date", today(), `type="date" required min="${l.start_date}"`))}
@@ -546,6 +566,7 @@ function paySheet(l, kind) {
     });
 }
 function closeLoanSheet(l) {
+  sheetNext = {table: "loans", id: l.id, label: `Loan to ${l.borrower}`};
   openSheet(`<h2>Close loan: ${esc(l.borrower)}</h2>
     <p class="hint">${l.settled ? "Everything has been paid back." : `Still to collect: <b>${inr(l.total_due, 2)}</b>. Record the final repayment first, or tick “close anyway” if the rest was settled or waived.`}</p>
     <div class="fields">${field("Close date", inp("date", today(), `type="date" required min="${l.start_date}"`))}${field("Note", inp("note", "", 'placeholder="fully repaid / waived"'))}
@@ -632,6 +653,7 @@ function invFilterSheet(all) {
 function invSheet(i = null, prefill = {}) {
   const v = Object.assign({kind: "FD", compounding: "quarterly", payout: "cumulative", start_date: today(), status: "active"}, i || {}, prefill);
   const all = S.store.listInvestments(asof()), canRenew = i && i.status !== "closed" && i.maturity_date && i.maturity_date <= today();
+  if (i) sheetNext = {table: "investments", id: i.id, label: i.name || i.kind};
   openSheet(`<h2>${i ? "Edit investment" : "Add investment"}</h2><div class="fields">
     ${field("Type", sel("kind", MM.INV_KINDS, v.kind))}${field("Name", inp("name", v.name, 'placeholder="SBI 1-year FD"'))}
     ${field("Bank", inp("institution", v.institution, 'list="dlI"'))}${field("Holder", inp("holder", v.holder, 'list="dlH" placeholder="Self, spouse…"'))}
@@ -910,13 +932,19 @@ $("forgotBtn").onclick = async () => {
   $("lock").classList.add("hidden"); go("family");
 };
 function unlock() { $("lock").classList.add("hidden"); pinBuf = ""; }
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { hiddenAt = Date.now(); return; }
+function onReturn() {
+  if (document.hidden || !S.store) return;  // not loaded yet: start() syncs anyway
   if (S.store?.cfg.lock && Date.now() - hiddenAt > 60000 && hiddenAt) showLock();
-  scheduleSync(300);
+  hiddenAt = 0;
+  scheduleSync(300);  // back in the app: get the family's changes now
   const last = S.ex?.cfg.exp_last_sync ? Date.parse(S.ex.cfg.exp_last_sync) : 0;
   if (Date.now() - last > 300000) scheduleExSync(500);  // back in the app after 5+ minutes: check for new bank emails
-});
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) { hiddenAt = Date.now(); return; } onReturn(); });
+// iPhone home-screen apps don't always report "visible again", so also listen for these.
+addEventListener("pageshow", onReturn);
+addEventListener("focus", onReturn);
+addEventListener("online", () => scheduleSync(300));
 
 // ================================================================== start
 async function start() {
@@ -936,7 +964,7 @@ async function start() {
   if (S.store.cfg.lock) showLock();
   if (familyOn()) syncNow();
   if (S.ex.linked()) exSyncNow();
-  setInterval(() => { if (!document.hidden) syncNow(); }, 120000);
+  setInterval(() => { if (!document.hidden) syncNow(); }, 30000);  // while the app is open, check the family sheet every 30 seconds
   setInterval(() => { if (!document.hidden) exSyncNow(); }, 600000);  // new bank emails: every 10 minutes while open
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 }
