@@ -1,0 +1,522 @@
+/* Money Manager – phone core: interest maths, local store, family sync.
+ * A line-by-line port of finance_core.py + family_sync.py (desktop), so a phone is just another
+ * family device: same numbers, same rules ("whose money", "only me", archive, conflicts), same protocol.
+ * No dependencies. Works in browsers and in tests.
+ */
+(function (root) {
+"use strict";
+
+const COMPOUNDING = {monthly: 12, quarterly: 4, "half-yearly": 2, yearly: 1, simple: 0};
+const PAY_KINDS = ["interest", "repayment", "topup"];
+const INV_KINDS = ["FD", "RD", "Bond", "PPF", "NSC", "Post office", "Other"];
+const INV_FIELDS = ["kind", "name", "institution", "holder", "principal", "rate", "compounding", "payout", "start_date",
+  "maturity_date", "tags", "notes", "status", "closed_date", "closed_amount", "owner", "private"];
+const LOAN_FIELDS = ["borrower", "middleman", "principal", "rate", "rate_unit", "start_date", "due_date", "tags", "notes",
+  "status", "closed_date", "close_note", "owner", "private"];
+const PAY_FIELDS = ["loan_id", "date", "amount", "kind", "note", "entered_at"];
+const TABLES = {investments: INV_FIELDS, loans: LOAN_FIELDS, payments: PAY_FIELDS};
+
+class ValidationError extends Error {}
+class FamilyError extends Error { constructor(msg, code = "error") { super(msg); this.code = code; } }
+
+// ------------------------------------------------------------------ small helpers
+const r2 = x => Math.round((x + (x >= 0 ? 1e-9 : -1e-9)) * 100) / 100;
+function d(s, field = "date") {
+  const v = String(s ?? "").slice(0, 10), m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (m) { const t = Date.UTC(+m[1], +m[2] - 1, +m[3]); const back = new Date(t);
+    if (back.getUTCFullYear() === +m[1] && back.getUTCMonth() === +m[2] - 1 && back.getUTCDate() === +m[3]) return v; }
+  throw new ValidationError(`${field}: use a valid date (YYYY-MM-DD)`);
+}
+const dayNum = s => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / 864e5;
+const daysBetween = (a, b) => Math.round(dayNum(b) - dayNum(a));
+const minD = (a, b) => (a < b ? a : b);
+function num(v, field, lo = null, hi = null) {
+  const s = String(v ?? "").replace(/,/g, "").replace(/₹/g, "").trim();
+  const x = s === "" ? NaN : Number(s);
+  if (!isFinite(x)) throw new ValidationError(`${field}: enter a number`);
+  if ((lo !== null && x < lo) || (hi !== null && x > hi)) throw new ValidationError(`${field}: must be between ${lo} and ${hi}`);
+  return r2(x);
+}
+function tags(v) {
+  const items = Array.isArray(v) ? v : String(v ?? "").split(","), seen = [];
+  items.map(t => String(t).trim()).forEach(t => { if (t && !seen.some(s => s.toLowerCase() === t.toLowerCase())) seen.push(t); });
+  return seen.join(", ");
+}
+const flag = v => ["1", "true", "on", "yes"].includes(String(v).toLowerCase()) ? 1 : 0;
+const str = v => String(v ?? "").trim();
+// Same shape as Python's datetime.now(timezone.utc).isoformat(timespec="microseconds")
+const nowUtc = () => new Date().toISOString().replace("Z", "000+00:00");
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join("")).replace(/-/g, "").slice(0, 16);
+const todayIso = () => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; };
+
+// ------------------------------------------------------------------ investments
+function fdValue(principal, rate, start, on, compounding = "quarterly") {
+  const days = Math.max(0, daysBetween(start, on)), t = days / 365, r = rate / 100;
+  const n = compounding in COMPOUNDING ? COMPOUNDING[compounding] : 4;
+  return n === 0 ? principal * (1 + r * t) : principal * Math.pow(1 + r / n, n * t);
+}
+
+function investmentView(row, asof) {
+  const inv = Object.assign({}, row);
+  const start = d(inv.start_date), mat = inv.maturity_date ? d(inv.maturity_date) : null;
+  const closed = inv.status === "closed" && inv.closed_date;
+  let on = mat ? minD(asof, mat) : asof;
+  if (closed) on = minD(on, d(inv.closed_date));
+  const p = +inv.principal, r = +inv.rate, comp = inv.compounding;
+  let value, earned, mv, mi;
+  if (inv.payout === "payout") {
+    earned = p * (r / 100) * Math.max(0, daysBetween(start, on)) / 365;
+    value = p; mv = mat ? p : null; mi = mat ? p * (r / 100) * daysBetween(start, mat) / 365 : null;
+  } else {
+    value = fdValue(p, r, start, on, comp); earned = value - p;
+    mv = mat ? fdValue(p, r, start, mat, comp) : null; mi = mat ? mv - p : null;
+  }
+  if (closed && inv.closed_amount) { value = +inv.closed_amount; earned = value - p; }
+  return Object.assign(inv, {
+    value_today: r2(value), interest_earned: r2(earned),
+    maturity_value: mv !== null ? r2(mv) : null, maturity_interest: mi !== null ? r2(mi) : null,
+    days_left: mat ? daysBetween(asof, mat) : null, matured: !!(mat && asof >= mat && inv.status !== "closed"),
+  });
+}
+
+// ------------------------------------------------------------------ lending
+const dailyRate = (rate, unit) => (rate / 100) * (unit === "month" ? 12 : 1) / 365;
+
+function loanLedger(loan, payments, asof) {
+  const start = d(loan.start_date);
+  let end = asof;
+  if (loan.status === "closed" && loan.closed_date) end = minD(end, d(loan.closed_date));
+  const dr = dailyRate(+loan.rate, loan.rate_unit);
+  let principal = +loan.principal, lent = principal, due = 0, accrued = 0, paidInt = 0, paidPrin = 0, extra = 0;
+  let cursor = start, lastPayment = null;
+  const rows = [];
+  const sorted = [...payments].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 :
+    (a.entered_at || "") < (b.entered_at || "") ? -1 : (a.entered_at || "") > (b.entered_at || "") ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const p of sorted) {
+    const pd = d(p.date);
+    if (pd > end) continue;
+    if (pd > cursor) { const acc = principal * dr * daysBetween(cursor, pd); due += acc; accrued += acc; cursor = pd; }
+    const amt = +p.amount;
+    let toInt = 0, toPrin = 0;
+    if (p.kind === "interest") { toInt = amt; due -= amt; paidInt += amt; }
+    else if (p.kind === "repayment") {
+      toInt = Math.min(amt, Math.max(due, 0)); due -= toInt; paidInt += toInt; toPrin = amt - toInt;
+      if (toPrin > principal) { extra += toPrin - principal; toPrin = principal; }
+      principal -= toPrin; paidPrin += toPrin;
+    } else if (p.kind === "topup") { principal += amt; lent += amt; }
+    if (p.kind === "interest" || p.kind === "repayment") lastPayment = pd;
+    rows.push(Object.assign({}, p, {to_interest: r2(toInt), to_principal: r2(toPrin), principal_after: r2(principal), interest_due_after: r2(due)}));
+  }
+  if (end > cursor) { const acc = principal * dr * daysBetween(cursor, end); due += acc; accrued += acc; }
+  const summary = {
+    lent: r2(lent), outstanding: r2(principal), interest_accrued: r2(accrued), interest_paid: r2(paidInt),
+    principal_repaid: r2(paidPrin), interest_due: r2(due), total_due: r2(principal + Math.max(due, 0)),
+    advance_interest: due < 0 ? r2(-due) : 0, overpaid: r2(extra), received: r2(paidInt + paidPrin + extra),
+    monthly_interest: r2(principal * dr * 365 / 12), last_payment: lastPayment,
+    days_since_payment: daysBetween(lastPayment || start, asof), settled: principal < 0.5 && due < 0.5,
+    yearly_rate: r2(+loan.rate * (loan.rate_unit === "month" ? 12 : 1)),
+  };
+  return {summary, rows};
+}
+
+// ------------------------------------------------------------------ store (local copy, works offline)
+class Store {
+  constructor(state = null, persist = null) {
+    this.data = state && state.data ? state.data : {investments: {}, loans: {}, payments: {}};
+    this.cfg = state && state.cfg ? state.cfg : {};
+    this.persistFn = persist;
+    this.actor = () => this.cfg.my_name || "Me";
+  }
+  async save() { if (this.persistFn) await this.persistFn({data: this.data, cfg: this.cfg}); }
+  rows(table) { return Object.values(this.data[table]); }
+
+  _localEdit(table, id, values) {
+    const t = this.data[table], ex = t[id];
+    const meta = {updated_by: this.actor(), updated_at: nowUtc(), dirty: 1};
+    if (ex) { Object.assign(ex, values, meta); ex.local_rev = (ex.local_rev || 0) + 1; }
+    else t[id] = Object.assign({id, version: 0, deleted: 0}, values, meta, {created_by: this.actor(), local_rev: 1});
+    return !!ex;
+  }
+  _ownerPrivate(table, id, data, out) {
+    const ex = id ? this.data[table][id] : null;
+    if ("owner" in data || !ex) out.owner = str(data.owner) || this.actor();
+    if ("private" in data || !ex) out.private = flag(data.private);
+    return out;
+  }
+
+  saveInvestment(data) {
+    const id = data.id || newId();
+    const inv = {
+      kind: INV_KINDS.includes(data.kind) ? data.kind : "FD", name: str(data.name), institution: str(data.institution), holder: str(data.holder),
+      principal: num(data.principal, "Amount", 1, 1e11), rate: num(data.rate, "Interest rate", 0, 100),
+      compounding: data.compounding in COMPOUNDING ? data.compounding : "quarterly", payout: data.payout === "payout" ? "payout" : "cumulative",
+      start_date: d(data.start_date, "Start date"), maturity_date: data.maturity_date ? d(data.maturity_date, "Maturity date") : null,
+      tags: tags(data.tags), notes: str(data.notes), status: data.status === "closed" ? "closed" : "active",
+      closed_date: data.closed_date ? d(data.closed_date, "Closed date") : null,
+      closed_amount: data.closed_amount !== undefined && data.closed_amount !== null && data.closed_amount !== "" ? num(data.closed_amount, "Amount received", 0, 1e11) : null,
+    };
+    if (!inv.name) inv.name = `${inv.kind} ${inv.institution}`.trim();
+    if (inv.maturity_date && inv.maturity_date < inv.start_date) throw new ValidationError("Maturity date must be after the start date");
+    if (inv.status === "active") inv.closed_date = inv.closed_amount = null;
+    this._ownerPrivate("investments", data.id, data, inv);
+    this._localEdit("investments", id, inv);
+    return id;
+  }
+  listInvestments(asof = todayIso()) {
+    return this.rows("investments").filter(r => !r.deleted).map(r => investmentView(r, asof))
+      .sort((a, b) => (a.start_date < b.start_date ? 1 : a.start_date > b.start_date ? -1 : 0));
+  }
+
+  saveLoan(data) {
+    const id = data.id || newId();
+    const loan = {
+      borrower: str(data.borrower), middleman: str(data.middleman), principal: num(data.principal, "Amount lent", 1, 1e11),
+      rate: num(data.rate, "Interest rate", 0, 100), rate_unit: data.rate_unit === "year" ? "year" : "month",
+      start_date: d(data.start_date, "Date lent"), due_date: data.due_date ? d(data.due_date, "Due date") : null,
+      tags: tags(data.tags), notes: str(data.notes),
+    };
+    if (!loan.borrower) throw new ValidationError("Enter who the money was given to");
+    if (!this.data.loans[id]) Object.assign(loan, {status: "open", closed_date: null, close_note: ""});
+    this._ownerPrivate("loans", data.id, data, loan);
+    this._localEdit("loans", id, loan);
+    return id;
+  }
+  getLoan(id) {
+    const l = this.data.loans[id];
+    if (!l || l.deleted) throw new ValidationError("Loan not found");
+    return Object.assign({}, l);
+  }
+  paymentsFor(loanId) { return this.rows("payments").filter(p => p.loan_id === loanId && !p.deleted).map(p => Object.assign({}, p)); }
+  addPayment(data) {
+    const loan = this.getLoan(data.loan_id);
+    if (!PAY_KINDS.includes(data.kind)) throw new ValidationError("Choose interest, repayment or lend more");
+    const pd = d(data.date, "Payment date");
+    if (pd < d(loan.start_date)) throw new ValidationError("Payment date is before the money was lent");
+    const id = data.id || newId(), old = this.data.payments[id];
+    this._localEdit("payments", id, {loan_id: loan.id, date: pd, amount: num(data.amount, "Amount", 0.01, 1e11), kind: data.kind,
+      note: str(data.note), entered_at: (old && old.entered_at) || data.entered_at || nowUtc()});
+    return id;
+  }
+  deletePayment(id) { if (this.data.payments[id]) this._localEdit("payments", id, {deleted: 1}); }
+  closeLoan(id, closedDate, note = "", force = false) {
+    const loan = this.getLoan(id), cd = d(closedDate, "Close date");
+    const {summary} = loanLedger(Object.assign({}, loan, {status: "open"}), this.paymentsFor(id), cd);
+    if (!summary.settled && !force) {
+      const f = x => x.toLocaleString("en-IN", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+      throw new ValidationError(`Still owed on ${cd}: principal ₹${f(summary.outstanding)} + interest ₹${f(Math.max(summary.interest_due, 0))}. ` +
+        "Record the final repayment first, or close anyway as settled/waived.");
+    }
+    this._localEdit("loans", id, {status: "closed", closed_date: cd, close_note: note});
+  }
+  reopenLoan(id) { this.getLoan(id); this._localEdit("loans", id, {status: "open", closed_date: null, close_note: ""}); }
+  deleteRow(table, id) {
+    if (!["investments", "loans"].includes(table)) throw new ValidationError("bad table");
+    if (table === "loans") this.rows("payments").filter(p => p.loan_id === id && !p.deleted).forEach(p => this._localEdit("payments", p.id, {deleted: 1}));
+    if (this.data[table][id]) this._localEdit(table, id, {deleted: 1});
+  }
+  listLoans(asof = todayIso()) {
+    const pays = {};
+    this.rows("payments").filter(p => !p.deleted).forEach(p => (pays[p.loan_id] = pays[p.loan_id] || []).push(p));
+    return this.rows("loans").filter(l => !l.deleted).map(row => {
+      const loan = Object.assign({}, row), {summary, rows} = loanLedger(loan, pays[loan.id] || [], asof);
+      Object.assign(loan, summary, {payment_count: (pays[loan.id] || []).length});
+      const ibm = {};
+      rows.forEach(p => { if (p.to_interest > 0) { const k = p.date.slice(0, 7); ibm[k] = r2((ibm[k] || 0) + p.to_interest); } });
+      loan.interest_by_month = ibm;
+      return loan;
+    }).sort((a, b) => (a.start_date < b.start_date ? 1 : a.start_date > b.start_date ? -1 : 0));
+  }
+  loanDetail(id, asof = todayIso()) {
+    const loan = this.getLoan(id), {summary, rows} = loanLedger(loan, this.paymentsFor(id), asof);
+    return {loan: Object.assign(loan, summary), payments: rows};
+  }
+
+  // ---- family sync bookkeeping (mirrors finance_core.py)
+  pendingChanges() {
+    const out = [];
+    for (const [table, fields] of Object.entries(TABLES)) {
+      this.rows(table).filter(r => r.dirty).sort((a, b) => (a.updated_at < b.updated_at ? -1 : 1)).forEach(r => {
+        const data = {}; fields.forEach(f => { data[f] = r[f] === undefined ? null : r[f]; });
+        out.push({table, id: r.id, base_version: r.version || 0, local_rev: r.local_rev || 0, deleted: r.deleted ? 1 : 0, private: r.private || 0, data});
+      });
+    }
+    return out;
+  }
+  pendingCount() { return Object.keys(TABLES).reduce((n, t) => n + this.rows(t).filter(r => r.dirty).length, 0); }
+  markPushed(table, id, version, updatedAt, localRev) {
+    const r = this.data[table][id];
+    if (!r) return;
+    r.version = version; r.updated_at = updatedAt;
+    r.dirty = (r.local_rev || 0) === localRev ? 0 : 1;  // edited again while uploading: keep queued
+  }
+  applyRemote(table, rec, force = false) {
+    const fields = TABLES[table], ex = this.data[table][rec.id];
+    if (ex && ex.dirty && !force) return false;
+    const data = rec.data || {}, vals = {};
+    fields.forEach(f => { if (f in data) vals[f] = data[f]; });
+    if (fields.includes("private")) vals.private = rec.visible_to ? 1 : 0;
+    Object.assign(vals, {id: rec.id, version: parseInt(rec.version || 0, 10), deleted: rec.deleted ? 1 : 0, created_by: rec.created_by || "",
+      updated_by: rec.updated_by || "", updated_at: rec.updated_at || "", dirty: 0});
+    const defaults = {principal: 0, rate: 0, start_date: "1970-01-01", name: "", borrower: "", amount: 0, date: "1970-01-01", kind: "interest", loan_id: ""};
+    Object.entries(defaults).forEach(([f, v]) => { if (fields.includes(f) && (vals[f] === null || vals[f] === undefined) && !(ex && ex[f] !== undefined && !(f in data))) vals[f] = v; });
+    if (ex) Object.assign(ex, vals); else this.data[table][rec.id] = Object.assign({local_rev: 0}, vals);
+    return true;
+  }
+  removeLocal(table, ids) {
+    ids.forEach(id => {
+      delete this.data[table][id];
+      if (table === "loans") this.rows("payments").filter(p => p.loan_id === id).forEach(p => delete this.data.payments[p.id]);
+    });
+  }
+
+  // ---- backup (same file format as the desktop "Backup" button)
+  backup() {
+    const strip = r => { const o = Object.assign({}, r); delete o.dirty; delete o.local_rev; return o; };
+    return {app: "Expense Tracker", kind: "finance-backup", version: 2, exported_at: new Date().toISOString().slice(0, 19),
+      investments: this.rows("investments").filter(r => !r.deleted).map(strip),
+      loans: this.rows("loans").filter(r => !r.deleted).map(strip),
+      loan_payments: this.rows("payments").filter(r => !r.deleted).sort((a, b) => ((a.entered_at || "") < (b.entered_at || "") ? -1 : 1)).map(strip)};
+  }
+  restore(data, mode = "merge") {
+    if (!data || typeof data !== "object" || data.kind !== "finance-backup") throw new ValidationError("This file is not a Money Manager investments/lending backup");
+    const snapshot = JSON.stringify(this.data), counts = {};
+    try {
+      if (mode === "replace") ["investments", "loans"].forEach(t => this.rows(t).filter(r => !r.deleted).forEach(r => this.deleteRow(t, r.id)));
+      counts.investments = (data.investments || []).map(i => { const id = this.saveInvestment(Object.assign({}, i)); this.data.investments[id].deleted = 0; return id; }).length;
+      counts.loans = (data.loans || []).map(l => {
+        const id = this.saveLoan(Object.assign({}, l)); this.data.loans[id].deleted = 0;
+        if (l.status === "closed") this._localEdit("loans", id, {status: "closed", closed_date: l.closed_date, close_note: l.close_note || ""});
+        return id; }).length;
+      counts.loan_payments = (data.loan_payments || []).map(p => { const id = this.addPayment(Object.assign({}, p)); this.data.payments[id].deleted = 0; return id; }).length;
+    } catch (e) { this.data = JSON.parse(snapshot); throw e; }  // all or nothing
+    return counts;
+  }
+}
+
+// ------------------------------------------------------------------ family sync (mirrors family_sync.py)
+const ALLOWED = ["https://script.google.com/macros/s/", "https://script.google.com/a/macros/"];
+const settings = {allowAnyUrl: false};  // tests only
+function checkUrl(url) {
+  url = str(url);
+  if (settings.allowAnyUrl) return url;
+  if (!ALLOWED.some(p => url.startsWith(p)) || !(url.endsWith("/exec") || url.endsWith("/dev")))
+    throw new FamilyError("Paste the Web app URL from Apps Script → Deploy (it starts with https://script.google.com/macros/s/ and ends with /exec).", "bad_url");
+  return url;
+}
+function makeClient(url, token, fetchImpl, label = "family sheet") {
+  url = checkUrl(url); token = str(token);
+  const f = fetchImpl || ((...a) => fetch(...a)), Label = label[0].toUpperCase() + label.slice(1);
+  return async function call(action, payload = {}) {
+    let res;
+    try {
+      // text/plain keeps this a "simple" request (no CORS preflight), which Apps Script supports.
+      res = await f(url, {method: "POST", headers: {"Content-Type": "text/plain;charset=utf-8"}, body: JSON.stringify(Object.assign({}, payload, {action, token})), redirect: "follow"});
+    } catch (e) { throw new FamilyError(`Can't reach the ${label}. Your changes are kept on this phone and will upload later.`, "offline"); }
+    if (!res.ok) throw new FamilyError(`${Label} returned HTTP ${res.status}. Check the web app is deployed with access 'Anyone'.`, "http");
+    let j;
+    try { j = await res.json(); } catch (e) {
+      throw new FamilyError("The address answered, but not like the Money Manager script. Check you copied the Web app URL and that access is 'Anyone'.", "bad_reply");
+    }
+    if (!j.ok) throw new FamilyError(j.error || `${Label} error`, j.code || "error");
+    return j;
+  };
+}
+function labelOf(table, data) {
+  if (table === "investments") return `${data.name || data.kind}${data.institution ? ` (${data.institution})` : ""}`;
+  if (table === "loans") return `Loan to ${data.borrower}`;
+  return `${data.kind} ₹${data.amount} on ${data.date}`;
+}
+async function sync(store, call, batch = 150) {
+  const report = {pushed: 0, pulled: 0, removed: 0, conflicts: [], errors: []};
+  const pending = store.pendingChanges();
+  for (let i = 0; i < pending.length; i += batch) {
+    const chunk = pending.slice(i, i + batch);
+    const res = await call("push", {changes: chunk.map(c => ({table: c.table, id: c.id, base_version: c.base_version, deleted: c.deleted, private: c.private, data: c.data}))});
+    const byKey = {}; chunk.forEach(c => { byKey[c.table + "|" + c.id] = c; });
+    for (const r of res.results || []) {
+      const c = byKey[r.table + "|" + r.id];
+      if (!c) continue;
+      if (r.status === "ok") { store.markPushed(c.table, c.id, r.version, r.updated_at, c.local_rev); report.pushed++; }
+      else if (r.status === "conflict") {
+        const rec = r.record; store.applyRemote(c.table, rec, true);
+        report.conflicts.push(`${labelOf(c.table, c.data)}: not saved, because ${rec.updated_by || "someone"} changed it first ` +
+          `(${String(rec.updated_at || "").slice(0, 16).replace("T", " ")} UTC). Their version is shown now; redo your change if needed.`);
+      } else report.errors.push(`${labelOf(c.table, c.data)}: ${r.error}`);
+    }
+    await store.save();
+  }
+  const res = await call("pull", {since: parseInt(store.cfg.family_cursor || 0, 10)});
+  for (const table of Object.keys(TABLES)) {
+    for (const rec of (res.rows || {})[table] || []) if (store.applyRemote(table, rec)) report.pulled++;
+    const ids = (res.removed || {})[table] || [];
+    if (ids.length) { store.removeLocal(table, ids); report.removed += ids.length; }
+  }
+  report.cursor = parseInt(res.rev || store.cfg.family_cursor || 0, 10);
+  report.members = res.members || [];
+  store.cfg.family_cursor = report.cursor;
+  store.cfg.family_members = report.members;
+  store.cfg.family_last_sync = new Date().toISOString();
+  await store.save();
+  return report;
+}
+
+// ------------------------------------------------------------------ IndexedDB persistence (phone)
+function idbPersistence(dbName = "money-manager", key = "state") {
+  const open = () => new Promise((res, rej) => {
+    const r = indexedDB.open(dbName, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  const tx = async (mode, fn) => { const db = await open(); return new Promise((res, rej) => {
+    const t = db.transaction("kv", mode), req = fn(t.objectStore("kv"));
+    t.oncomplete = () => { res(req && req.result); db.close(); }; t.onerror = () => { rej(t.error); db.close(); }; }); };
+  return {
+    load: () => tx("readonly", s => s.get(key)),
+    save: state => tx("readwrite", s => s.put(JSON.parse(JSON.stringify(state)), key)),
+  };
+}
+
+// ================================================================== EXPENSES (private to this person)
+// Category rules: a port of tracker_core.py (categorize). tests/exp_core_test.html checks both give the same answer.
+const EXP_CATEGORIES = ["Food & dining", "Groceries", "Shopping", "Rent", "Travel", "Local transport", "Bills & subscriptions",
+  "Loans & EMI", "Entertainment", "Health", "Education", "Personal care", "Courier & other",
+  "Small payments to people", "Transfers to people", "Family transfers", "Card bill payments",
+  "Investments", "Bank transfers", "Income", "Other"];
+const NON_SPEND = ["Bank transfers", "Card bill payments", "Family transfers", "Income", "Investments", "Transfers to people"];
+const RULES = [
+  ["Card bill payments", /cred club|\bcred\b|dreamplug|cc ?bill ?pay|billpay|gokiwi|credit card bill/i],
+  ["Investments", /equity capital|zerodha|groww|upstox|angel ?one|smallcase|mutual fund|\bsip\b|indian clearing|nse clearing|bse ltd|kuvera|paytm money|\bppf\b|\bnps\b/i],
+  ["Rent", /\brent\b|house ?rent|nobroker|landlord|\bpg\b|hostel|co-?living|stanza|zolo|colive|nestaway|housing\.com/i],
+  ["Loans & EMI", /^loan emi|\bemi\b|\bloan\b|bajaj finserv/i],
+  ["Groceries", /instamart|blinkit|zepto|bigbasket|big basket|provision|general store|dairy|dmart|grocer|supermarket|kirana|fresh|vegetable|fruit/i],
+  ["Food & dining", /swiggy|zomato|kfc|mcdonald|connaught plaza|rebel|eatsure|chaayos|dosa|cafe|thindi|canteen|restaurant|hotel|sweet|naivedyam|corner house|ice cream|compass india food|food|bakery|domino|pizza|starbucks|hospitality|biryani|\btea\b|coffee|juice/i],
+  ["Shopping", /snitch|amazon|flipkart|myntra|ajio|tourister|foot ?wear|book ?stall|decathlon|nykaa|croma|reliance digital|meesho|lifestyle|zara|h&m|apparel|fashion|retail|electronics/i],
+  ["Travel", /indigo|interglobe|air ?india|akasa|spicejet|redbus|irctc|makemytrip|goibibo|royal ?bison|royal ?brothers|tours|travel|oyo|airbnb|cleartrip|ixigo/i],
+  ["Local transport", /rapido|roppen|\buber\b|\bola\b|bmtc|bmrcl|dmrc|\bmetro\b|ncmc|bounce|depot|fuel|petrol|\bbp\b|hpcl|iocl|indian ?oil|bharat ?petroleum|ksrtc|namma yatri|fastag|parking/i],
+  ["Bills & subscriptions", /airtel|\bjio\b|vodafone|\bvi\b|bescom|electricity|broadband|recharge|netflix|spotify|apple|google ?play|youtube|prime|hotstar|insurance|\blic\b|\bgas\b|openai|chatgpt|anthropic|claude\.ai|microsoft|google one|adobe|linkedin/i],
+  ["Entertainment", /pvr|inox|bookmyshow|cinema|movie|district/i],
+  ["Health", /pharma|apollo|hospital|clinic|medplus|1mg|medical|diagnostic|\blabs?\b|netmeds|health/i],
+  ["Education", /edutech|nttf|universit|college|school|\bbits\b|course|udemy|coursera|academy|institute|tuition/i],
+  ["Personal care", /salon|saloon|scissors|barber|\bspa\b|parlour|parlor|grooming/i],
+  ["Courier & other", /delhivery|bluedart|dtdc|courier|shiprocket|india post/i],
+  ["Bank transfers", /^(imps|neft|rtgs|upi) to a\/c|^foreign remittance/i],
+];
+const matchRules = text => { for (const [c, rx] of RULES) if (rx.test(text)) return c; return null; };
+function categorize(tx, overrides = {}, familyKeywords = []) {
+  const payee = tx.payee || "", key = payee.toLowerCase();
+  if (overrides && Object.prototype.hasOwnProperty.call(overrides, key)) return overrides[key];
+  if (tx.direction === "credit") return "Income";
+  if (familyKeywords.some(k => k && key.includes(String(k).toLowerCase()))) return "Family transfers";
+  const payeeText = payee.includes("@") && !payee.includes(" ") ? payee.split("@")[0] : payee;
+  let cat = matchRules(payeeText);
+  if (!cat) { const local = (tx.vpa || "").split("@")[0]; cat = local && local !== payeeText ? matchRules(local) : null; }
+  if (cat) return cat;
+  if (/^(HDFC A\/c|HDFC RuPay|YES CC)/.test(tx.instrument || "")) return tx.amount <= 500 ? "Small payments to people" : "Transfers to people";
+  return "Other";
+}
+const EXP_DEFAULTS = {senders: ["alerts@hdfcbank.bank.in", "alerts@hdfcbank.net", "alerts@yes.bank.in"], since_days: 365, family_keywords: [], large_threshold: 10000};
+
+class ExpenseStore {
+  constructor(state = null, persist = null) {
+    state = state || {};
+    this.tx = state.tx || {};            // id -> transaction from the Gmail script
+    this.edits = state.edits || {};      // "kind|key" -> {kind, key, value, rev, device, dirty}
+    this.skipped = state.skipped || {};  // message_id -> bank email that had an amount but no payment
+    this.cfg = state.cfg || {};          // exp_url, exp_token, exp_cursor, exp_last_sync, settings, last_scan
+    this.persistFn = persist;
+  }
+  async save() { if (this.persistFn) await this.persistFn({tx: this.tx, edits: this.edits, skipped: this.skipped, cfg: this.cfg}); }
+  linked() { return !!(this.cfg.exp_url && this.cfg.exp_token); }
+  settings() {
+    const s = Object.assign({}, EXP_DEFAULTS, this.cfg.settings || {});
+    for (const e of Object.values(this.edits)) if (e.kind === "setting") { try { s[e.key] = JSON.parse(e.value); } catch (x) { /* keep */ } }
+    const list = v => (Array.isArray(v) ? v : String(v ?? "").split(/[,\n]/)).map(x => String(x).trim()).filter(Boolean);
+    s.senders = list(s.senders); s.family_keywords = list(s.family_keywords);
+    if (!s.senders.length) s.senders = EXP_DEFAULTS.senders.slice();
+    s.since_days = +s.since_days || EXP_DEFAULTS.since_days; s.large_threshold = +s.large_threshold || EXP_DEFAULTS.large_threshold;
+    return s;
+  }
+  overrides() { const o = {}; for (const e of Object.values(this.edits)) if (e.kind === "payee_cat" && e.value) o[e.key] = e.value; return o; }
+  isIgnored(t) {
+    const e = this.edits["ignore_tx|" + t.id];
+    if (e && (e.value === "1" || e.value === "0")) return e.value === "1";
+    const p = this.edits["ignore_payee|" + (t.payee || "").toLowerCase()];
+    return !!(p && p.value === "1");
+  }
+  /** Transactions between two dates with category + "counted" worked out, newest first. */
+  list(from = "0000-00-00", to = "9999-99-99") {
+    const ov = this.overrides(), fam = this.settings().family_keywords || [];
+    return Object.values(this.tx).filter(t => t.date >= from && t.date <= to)
+      .map(t => Object.assign({}, t, {category: categorize(t, ov, fam), ignored: this.isIgnored(t)}))
+      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.amount - a.amount));
+  }
+  firstDate() { let m = null; for (const t of Object.values(this.tx)) if (!m || t.date < m) m = t.date; return m; }
+  _edit(kind, key, value) { this.edits[kind + "|" + key] = {kind, key, value: String(value), rev: (this.edits[kind + "|" + key] || {}).rev || 0, dirty: 1}; }
+  setIgnored(id, ignored, wholePayee = false) {
+    const t = this.tx[id]; if (!t) throw new ValidationError("Transaction not found");
+    if (wholePayee) {
+      const key = (t.payee || "").toLowerCase();
+      this._edit("ignore_payee", key, ignored ? "1" : "0");
+      // one-off choices for this payee give way to the new "all payments" choice
+      for (const x of Object.values(this.tx)) if ((x.payee || "").toLowerCase() === key && this.edits["ignore_tx|" + x.id] && this.edits["ignore_tx|" + x.id].value !== "") this._edit("ignore_tx", x.id, "");
+    } else this._edit("ignore_tx", id, ignored ? "1" : "0");
+  }
+  setPayeeCategory(payee, category) {
+    if (!EXP_CATEGORIES.includes(category)) throw new ValidationError("Unknown category");
+    this._edit("payee_cat", String(payee || "").toLowerCase(), category);
+  }
+  setSetting(key, value) {
+    if (!["senders", "since_days", "family_keywords", "large_threshold"].includes(key)) throw new ValidationError("Unknown setting");
+    this._edit("setting", key, JSON.stringify(value));
+  }
+  pendingEdits() { return Object.values(this.edits).filter(e => e.dirty).map(e => ({kind: e.kind, key: e.key, value: e.value})); }
+  pendingCount() { return Object.values(this.edits).filter(e => e.dirty).length; }
+  applyPull(res) {
+    let n = 0;
+    for (const t of res.tx || []) { this.tx[t.id] = {id: t.id, date: t.date, amount: Number(t.amount), direction: t.direction, payee: t.payee,
+      vpa: t.vpa || "", instrument: t.instrument || "", parser: t.parser || "", subject: t.subject || ""}; n++; }
+    for (const e of res.edits || []) {
+      const k = e.kind + "|" + e.key, mine = this.edits[k];
+      if (mine && mine.dirty) continue;  // a newer change made here is still waiting to upload
+      this.edits[k] = {kind: e.kind, key: e.key, value: e.value, rev: e.rev, device: e.device, dirty: 0};
+    }
+    for (const s of res.skipped || []) { if (s.gone) delete this.skipped[s.message_id]; else this.skipped[s.message_id] = s; }
+    if (res.settings) this.cfg.settings = res.settings;
+    if (res.last_scan) this.cfg.last_scan = res.last_scan;
+    this.cfg.exp_cursor = Number(res.rev || this.cfg.exp_cursor || 0);
+    return n;
+  }
+  /** Backup of my expenses (transactions + my choices) as one JSON object. */
+  backup() { return {app: "money-manager-expenses", version: 1, exported_at: nowUtc(), tx: Object.values(this.tx), edits: Object.values(this.edits).map(e => ({kind: e.kind, key: e.key, value: e.value}))}; }
+}
+
+/** Phone ↔ my Gmail script: read new bank emails, upload my choices, download everything new. */
+async function expSync(store, call, onProgress = () => {}, maxScans = 40) {
+  const report = {read: 0, added: 0, pushed: 0, pulled: 0, more: false};
+  for (let i = 0; i < maxScans; i++) {
+    const r = await call("scan", {budget_ms: 20000});
+    report.read += r.processed || 0; report.added += r.added || 0; report.more = !!r.more;
+    onProgress(r);
+    if (!r.more) break;
+  }
+  const edits = store.pendingEdits();
+  for (let i = 0; i < edits.length; i += 500) {
+    const chunk = edits.slice(i, i + 500), res = await call("push", {edits: chunk});
+    for (const r of res.results || []) {
+      const e = store.edits[r.kind + "|" + r.key];
+      const sent = chunk.find(c => c.kind === r.kind && c.key === r.key);
+      if (e && r.status === "ok" && sent && e.value === sent.value) { e.dirty = 0; e.rev = r.rev; report.pushed++; }
+    }
+    await store.save();
+  }
+  const res = await call("pull", {since: Number(store.cfg.exp_cursor || 0)});
+  report.pulled = store.applyPull(res);
+  store.cfg.exp_last_sync = new Date().toISOString();
+  await store.save();
+  return report;
+}
+
+root.MM = {COMPOUNDING, PAY_KINDS, INV_KINDS, TABLES, ValidationError, FamilyError, fdValue, investmentView, loanLedger, dailyRate,
+  Store, sync, makeClient, checkUrl, settings, labelOf, idbPersistence, todayIso, daysBetween, nowUtc, newId, num, tags,
+  EXP_CATEGORIES, NON_SPEND, categorize, ExpenseStore, expSync};
+})(typeof window !== "undefined" ? window : globalThis);

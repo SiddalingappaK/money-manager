@@ -1,0 +1,897 @@
+/* Money Manager – phone app UI (Lending, Investments, Family, More). Logic lives in core.js. */
+(() => {
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const inr = (n, dp = 0) => "₹" + Number(n || 0).toLocaleString("en-IN", {minimumFractionDigits: dp, maximumFractionDigits: dp});
+const short = v => v >= 1e7 ? (v / 1e7).toFixed(1).replace(/\.0$/, "") + "Cr" : v >= 1e5 ? (v / 1e5).toFixed(1).replace(/\.0$/, "") + "L" : v >= 1e3 ? (v / 1e3).toFixed(1).replace(/\.0$/, "") + "k" : String(Math.round(v));
+const pct = v => `${(+v).toLocaleString("en-IN", {maximumFractionDigits: 2})}%`;
+const d8 = s => s ? new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: "2-digit", month: "short", year: "numeric"}) : "—";
+const today = MM.todayIso;
+const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
+const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
+const APP_VERSION = "1.0.0";
+
+const S = {
+  store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
+  fl: {q: "", status: "open", owner: "", middleman: "", tags: new Set(), overdue: false, overdueDays: 35, from: "", to: "", sort: "total_due"},
+  fi: {q: "", status: "active", owner: "", kind: "", inst: "", holder: "", tags: new Set(), within: "", sort: "maturity_date", by: "institution"},
+  ex: null, exPersist: null, exSyncing: false, exError: "", exErrorCode: "", exLeft: 0,
+  fe: {range: "month", from: "", to: "", q: "", cat: "", kind: "all", min: "", showOff: false, shown: 150},
+};
+const asof = () => S.asof || today();
+const myName = () => S.store.cfg.my_name || "Me";
+const familyOn = () => !!(S.store && S.store.cfg.family_url && S.store.cfg.family_token);  // S.store is null until loaded
+const members = () => (S.store.cfg.family_members || []);
+const memberNames = () => uniq([myName(), ...members().filter(m => m.active).map(m => m.name)]);
+const ownerOf = r => r.owner || r.created_by || myName();
+
+// ------------------------------------------------------------------ toast / sheet
+function toast(msg, ms = 2800) { const t = $("toast"); t.textContent = msg; t.classList.remove("hidden"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.add("hidden"), ms); }
+let sheetSubmit = null;
+function openSheet(html, onSubmit, onReady) {
+  const d = $("sheet"), f = $("sheetForm");
+  f.innerHTML = html; sheetSubmit = onSubmit;
+  f.scrollTop = 0;
+  if (!d.open) d.showModal();
+  onReady?.(f);
+}
+const closeSheet = () => $("sheet").open && $("sheet").close();
+$("sheet").addEventListener("click", e => { if (e.target === $("sheet")) closeSheet(); });  // tap outside to close
+$("sheetForm").addEventListener("submit", async e => {
+  const btn = e.submitter;
+  if (!btn || btn.value === "cancel") return;
+  e.preventDefault();
+  if (!sheetSubmit) return closeSheet();
+  const fd = Object.fromEntries(new FormData($("sheetForm")));
+  const err = $("sheetForm").querySelector(".err");
+  if (err) err.textContent = "";
+  btn.disabled = true;
+  try { await sheetSubmit(fd, btn.value); }
+  catch (ex) { if (err) err.textContent = ex.message; else alert(ex.message); }
+  finally { btn.disabled = false; }
+});
+const field = (label, input, cls = "") => `<label class="${cls}">${label}${input}</label>`;
+const inp = (name, val = "", attrs = "") => `<input name="${name}" value="${esc(val ?? "")}" ${attrs}>`;
+const sel = (name, opts, val) => `<select name="${name}">${opts.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o];
+  return `<option value="${esc(v)}"${String(v) === String(val ?? "") ? " selected" : ""}>${esc(l)}</option>`; }).join("")}</select>`;
+const dl = (id, items) => `<datalist id="${id}">${uniq(items).map(v => `<option value="${esc(v)}">`).join("")}</datalist>`;
+const lock = r => r.private ? " 🔒" : "";
+const waiting = r => r.dirty && familyOn() ? " · ⏳" : "";  // saved here, not uploaded to the family sheet yet
+
+// ------------------------------------------------------------------ save + sync
+async function commit(fn, okMsg) {
+  const res = fn();
+  await S.store.save();
+  if (okMsg) toast(okMsg);
+  render();
+  scheduleSync();
+  return res;
+}
+let syncTimer = null;
+function scheduleSync(ms = 2500) { if (!familyOn()) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, ms); }
+async function syncNow() {
+  if (!familyOn() || S.syncing) return;
+  S.syncing = true; renderPill();
+  try {
+    const call = MM.makeClient(S.store.cfg.family_url, S.store.cfg.family_token);
+    const rep = await MM.sync(S.store, call);
+    S.error = ""; S.errorCode = "";
+    if (rep.conflicts.length || rep.errors.length) { S.conflicts = [...rep.conflicts, ...rep.errors, ...S.conflicts].slice(0, 30); toast("⚠ " + (rep.conflicts[0] || rep.errors[0]), 9000); }
+    if (rep.pulled || rep.removed || rep.pushed) render();
+  } catch (e) { S.error = e.message; S.errorCode = e.code || "error"; }
+  finally { S.syncing = false; renderPill(); }
+}
+function renderPill() {
+  const p = $("syncPill");
+  if (S.view === "expenses") { p.textContent = "🔒 Private"; p.className = "pill"; return; }  // expenses never go to the family sheet
+  if (!familyOn()) { p.textContent = "👪 Not shared"; p.className = "pill"; return; }
+  const pend = S.store.pendingCount();
+  if (S.syncing) { p.textContent = "⟳ Syncing…"; p.className = "pill"; return; }
+  if (S.error) { p.textContent = `⚠ ${S.errorCode === "offline" ? "Offline" : "Sync problem"}${pend ? ` · ${pend} waiting` : ""}`; p.className = "pill warn"; return; }
+  const t = S.store.cfg.family_last_sync ? new Date(S.store.cfg.family_last_sync).toLocaleTimeString("en-IN", {hour: "2-digit", minute: "2-digit"}) : "–";
+  p.textContent = `✓ Synced ${t}${pend ? ` · ${pend} waiting` : ""}`; p.className = "pill ok";
+}
+$("syncPill").onclick = () => S.view === "expenses" ? toast("Your expenses stay private: only your own devices can see them.", 3500)
+  : familyOn() ? (syncNow(), toast("Syncing with the family sheet…", 1500)) : go("family");
+
+// ------------------------------------------------------------------ charts
+function colorMap(labels) { const m = {}; uniq(labels).forEach((l, i) => m[l] = i < 7 ? `var(--c${i + 1})` : "var(--rest)"); return m; }
+function niceStep(max, ticks = 4) { const raw = max / ticks, p = 10 ** Math.floor(Math.log10(raw || 1)); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= raw) return m * p; return 10 * p; }
+function donut(el, items, centerLabel) {
+  items = items.filter(i => i.value > 0);
+  if (!items.length) { el.innerHTML = `<div class="sub">Nothing to show.</div>`; return; }
+  const R = 64, r = 40, C = 80, tot = items.reduce((s, i) => s + i.value, 0);
+  let a0 = -Math.PI / 2, paths = "";
+  items.forEach(it => {
+    const frac = it.value / tot, a1 = a0 + frac * Math.PI * 2 - (items.length > 1 ? 0.03 : 0), big = a1 - a0 > Math.PI ? 1 : 0, p = (rad, a) => `${C + rad * Math.cos(a)},${C + rad * Math.sin(a)}`;
+    paths += frac >= 0.9999 ? `<circle cx="${C}" cy="${C}" r="${(R + r) / 2}" fill="none" stroke="${it.color}" stroke-width="${R - r}"/>`
+      : `<path d="M${p(R, a0)} A${R},${R} 0 ${big} 1 ${p(R, a1)} L${p(r, a1)} A${r},${r} 0 ${big} 0 ${p(r, a0)} Z" fill="${it.color}"/>`;
+    a0 += frac * Math.PI * 2;
+  });
+  el.innerHTML = `<div style="display:flex;gap:14px;align-items:center"><svg viewBox="0 0 160 160" width="130" height="130" style="flex:none">${paths}
+    <text x="80" y="76" text-anchor="middle" style="font-size:10.5px">${esc(centerLabel)}</text><text x="80" y="94" text-anchor="middle" style="font-size:15px;font-weight:700;fill:var(--ink)">₹${short(tot)}</text></svg>
+    <div class="dleg" style="flex:1;min-width:0">${items.map(i => `<div><i class="sw" style="background:${i.color}"></i><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(i.label)}</span><span class="v">${(100 * i.value / tot).toFixed(0)}%</span></div>`).join("")}</div></div>`;
+}
+function columns(el, items, color, label) {
+  if (!items.some(i => i.value)) { el.innerHTML = `<div class="sub">Nothing to show yet.</div>`; return; }
+  const W = Math.max(280, el.clientWidth || 320), H = 170, L = 40, R = 4, T = 8, B = 22, ph = H - T - B, max = Math.max(...items.map(i => i.value), 1);
+  const step = niceStep(max), top = Math.ceil(max / step) * step, bw = (W - L - R) / items.length, barW = Math.min(26, bw * 0.66), y = v => T + ph * (1 - v / top);
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(label)}">`;
+  for (let v = 0; v <= top + 1e-6; v += step) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/><text x="${L - 5}" y="${y(v) + 4}" text-anchor="end">${short(v)}</text>`;
+  items.forEach((it, i) => { const x = L + i * bw + (bw - barW) / 2, h = y(0) - y(it.value), rr = Math.min(4, h);
+    if (h > 0) s += `<path d="M${x},${y(0)} V${y(it.value) + rr} Q${x},${y(it.value)} ${x + rr},${y(it.value)} H${x + barW - rr} Q${x + barW},${y(it.value)} ${x + barW},${y(it.value) + rr} V${y(0)} Z" fill="${color}"><title>${esc(it.title || it.label)}: ${inr(it.value)}</title></path>`;
+    if (items.length <= 12) s += `<text x="${L + i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(it.label)}</text>`; });
+  el.innerHTML = s + `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/></svg>`;
+}
+const kpis = list => `<div class="kpis">${list.map(([l, v, s, c]) => `<div class="kpi" style="--k:var(${c})"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("")}</div>`;
+
+// ------------------------------------------------------------------ navigation
+const TITLES = {expenses: "Expenses", lending: "Lending", investments: "Investments", family: "Family", more: "More"};
+function go(v) { S.view = v; history.replaceState(null, "", "#" + v); window.scrollTo(0, 0); render(); }
+$("tabs").onclick = e => { const b = e.target.closest("button"); if (b) go(b.dataset.v); };
+$("fab").onclick = () => S.view === "investments" ? invSheet() : loanSheet();
+function render() {
+  if (!S.store) return;
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.v === S.view));
+  $("title").textContent = TITLES[S.view];
+  $("fab").classList.toggle("hidden", !["lending", "investments"].includes(S.view));
+  ({expenses: renderExpenses, lending: renderLending, investments: renderInvestments, family: renderFamily, more: renderMore})[S.view]();
+  renderPill();
+}
+
+// ================================================================== EXPENSES (private: my own Gmail script, never the family sheet)
+const CAT_COLOR = {"Food & dining": "--c1", "Shopping": "--c2", "Groceries": "--c3", "Travel": "--c4", "Health": "--c5", "Rent": "--c6",
+  "Bills & subscriptions": "--c7", "Education": "--c8"};
+const catColor = c => `var(${CAT_COLOR[c] || "--rest"})`;
+const EX_RANGES = [["month", "This month"], ["lastmonth", "Last month"], ["3m", "3 months"], ["12m", "12 months"], ["all", "All"]];
+const isoD = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+function exRange() {
+  const f = S.fe, t = new Date(), y = t.getFullYear(), m = t.getMonth();
+  if (f.range === "custom" && f.from && f.to) return [f.from, f.to];
+  return {month: [isoD(new Date(y, m, 1)), isoD(t)], lastmonth: [isoD(new Date(y, m - 1, 1)), isoD(new Date(y, m, 0))],
+    "3m": [isoD(new Date(y, m - 2, 1)), isoD(t)], "12m": [isoD(new Date(y, m - 11, 1)), isoD(t)]}[f.range] || ["0000-00-00", "9999-99-99"];
+}
+function exPrevRange(f, t) {
+  if (f.startsWith("0000")) return null;
+  const a = new Date(f + "T00:00:00"), b = new Date(t + "T00:00:00"), days = Math.round((b - a) / 864e5) + 1;
+  const pe = new Date(a); pe.setDate(pe.getDate() - 1); const ps = new Date(pe); ps.setDate(ps.getDate() - days + 1);
+  return [isoD(ps), isoD(pe)];
+}
+const isSpend = t => t.direction === "debit" && !MM.NON_SPEND.includes(t.category);
+const sumAmt = a => a.reduce((s, t) => s + t.amount, 0);
+function exFiltered(rows) {
+  const f = S.fe, q = f.q.trim().toLowerCase();
+  return rows.filter(t => (f.showOff || !t.ignored) && (!f.cat || t.category === f.cat) && (!f.min || t.amount >= +f.min) &&
+    (f.kind === "all" || (f.kind === "spend" && isSpend(t)) || (f.kind === "moved" && t.direction === "debit" && !isSpend(t)) || (f.kind === "in" && t.direction === "credit")) &&
+    (!q || `${t.payee} ${t.vpa} ${t.instrument} ${t.amount} ${t.category} ${t.subject}`.toLowerCase().includes(q)));
+}
+function renderExpenses() {
+  const ex = S.ex;
+  if (!ex.linked()) return renderExpenseSetup();
+  const [from, to] = exRange(), all = ex.list(from, to), live = all.filter(t => !t.ignored), st = ex.settings();
+  const spend = live.filter(isSpend), moved = live.filter(t => t.direction === "debit" && !isSpend(t)), credits = live.filter(t => t.direction === "credit");
+  const thr = +st.large_threshold || 10000, large = live.filter(t => t.direction === "debit" && t.amount > thr), total = sumAmt(spend);
+  const pr = exPrevRange(from, to), first = ex.firstDate();
+  let vs = "";
+  if (pr && first && pr[0] >= first) { const prev = sumAmt(ex.list(pr[0], pr[1]).filter(t => !t.ignored && isSpend(t)));
+    if (prev > 0) { const d = (total - prev) / prev * 100; vs = ` · ${d >= 0 ? "▲" : "▼"} ${Math.abs(d).toFixed(0)}% vs before`; } }
+  const lastD = to.startsWith("9999") || to > today() ? today() : to, firstD = from.startsWith("0000") ? (first || today()) : from;
+  const days = Math.max(1, Math.round((new Date(lastD) - new Date(firstD)) / 864e5) + 1);
+  const rows = exFiltered(all), nf = [S.fe.cat, S.fe.min, S.fe.kind !== "all", S.fe.showOff, S.fe.range === "custom"].filter(Boolean).length;
+  const shown = rows.slice(0, S.fe.shown), skipped = Object.keys(ex.skipped).length;
+  let lastDate = "", list = "";
+  shown.forEach(t => { if (t.date !== lastDate) { list += `<div class="dhead">${d8(t.date)}</div>`; lastDate = t.date; } list += txRow(t); });
+  $("view").innerHTML = `${exStatusLine()}
+    <div class="seg" id="exRange">${EX_RANGES.map(([v, l]) => `<button data-v="${v}" class="${S.fe.range === v ? "on" : ""}">${l}</button>`).join("")}</div>
+    ${kpis([["Spent", inr(total), `${spend.length} payments${vs}`, "--c1"],
+      [days > 62 ? "Average per month" : "Average per day", inr(days > 62 ? total / (days / 30.44) : total / days), `${days} days`, "--c7"],
+      ["Moved, not spent", inr(sumAmt(moved)), "card bills, transfers, investing", "--c4"],
+      ["Received", inr(sumAmt(credits)), `${credits.length} credits`, "--c3"],
+      [`Above ${inr(thr)}`, String(large.length), inr(sumAmt(large)), "--c2"],
+      ["Not counted", String(all.length - live.length), "left out of all totals", "--c8"]])}
+    <details class="card charts" ${S.chartsOpenE ? "open" : ""} id="eCharts"><summary>Charts <span class="chev">▾</span></summary>
+      <div class="sub" style="margin:10px 0 4px">Spending per ${days <= 45 ? "day" : days <= 200 ? "week" : "month"}</div><div id="eCol"></div>
+      <div class="sub" style="margin:14px 0 6px">By category (tap to filter)</div><div id="eCats"></div>
+      <div class="sub" style="margin:14px 0 6px">Top payees</div><div id="ePay"></div></details>
+    <div class="bar"><input type="search" id="eq" placeholder="Search payee, amount, category…" value="${esc(S.fe.q)}">
+      <button class="btn" id="eFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
+    <div class="totals"><span>${rows.length} shown${S.fe.cat ? ` · <span class="tag sm on" id="eClr">${esc(S.fe.cat)} ✕</span>` : ""}</span>
+      <span>spent <b>${inr(sumAmt(rows.filter(t => !t.ignored && isSpend(t))))}</b></span></div>
+    <div id="eList">${list || (Object.keys(ex.tx).length ? `<div class="empty"><b>Nothing here</b>Try another period or clear the filters.</div>`
+      : `<div class="empty"><b>No transactions yet</b>${S.exSyncing ? "Reading your bank emails…" : "Tap the status above to read your bank emails."}</div>`)}</div>
+    ${rows.length > S.fe.shown ? `<button class="btn" id="eMore" style="width:100%">Show more (${rows.length - S.fe.shown} left)</button>` : ""}
+    <div class="sub" style="margin:14px 4px">${skipped ? `<a href="#" id="eSkip">${skipped} bank email(s) had an amount but no payment</a> (OTPs, statements, failed payments…). ` : ""}
+      ${exportLink()}</div>`;
+  exCharts(spend, firstD, lastD, days);
+  $("exStatus").onclick = () => { if (!S.exSyncing) exSyncNow(); };
+  $("eCharts").ontoggle = e => { S.chartsOpenE = e.target.open; };
+  $("exRange").onclick = e => { const b = e.target.closest("button"); if (b) { S.fe.range = b.dataset.v; S.fe.shown = 150; render(); } };
+  $("eq").oninput = e => { S.fe.q = e.target.value; S.fe.shown = 150; const pos = e.target.selectionStart; renderExpenses(); const q = $("eq"); q.focus(); q.setSelectionRange(pos, pos); };
+  $("eFilt").onclick = exFilterSheet;
+  if ($("eClr")) $("eClr").onclick = () => { S.fe.cat = ""; render(); };
+  if ($("eMore")) $("eMore").onclick = () => { S.fe.shown += 300; renderExpenses(); };
+  if ($("eSkip")) $("eSkip").onclick = e => { e.preventDefault(); skippedSheet(); };
+  if ($("eCsv")) $("eCsv").onclick = e => { e.preventDefault(); shareCsv(`expenses_${from.startsWith("0000") ? "all" : from + "_to_" + to}.csv`,
+    ["Date", "Payee", "Amount", "Type", "Category", "Paid from/to", "Counted"], rows.map(t => [t.date, t.payee, t.amount.toFixed(2), t.direction, t.category, t.instrument, t.ignored ? "no" : "yes"])); };
+  document.querySelectorAll("#eList [data-tx]").forEach(b => b.onclick = () => txSheet(b.dataset.tx));
+}
+const exportLink = () => `<a href="#" id="eCsv">Export these as CSV</a>`;
+function exStatusLine() {
+  const c = S.ex.cfg, t = c.exp_last_sync ? new Date(c.exp_last_sync).toLocaleString("en-IN", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "never";
+  const msg = S.exSyncing ? `⟳ Reading bank emails…${S.exLeft ? ` ${S.exLeft} left` : ""}` : S.exError ? `⚠ ${esc(S.exError)}` : `✓ Up to date · ${t}`;
+  return `<button class="status ${S.exError ? "warn" : ""}" id="exStatus" type="button">${msg}${S.exSyncing ? "" : ` <span class="sub">· tap to refresh</span>`}</button>`;
+}
+function txRow(t) {
+  return `<button class="txr ${t.ignored ? "off" : ""}" data-tx="${esc(t.id)}">
+    <span class="sw" style="background:${catColor(t.category)};width:9px;height:34px;border-radius:5px"></span>
+    <span class="mid"><span class="p">${esc(t.payee)}</span><span class="sub">${esc(t.category)} · ${esc(t.instrument)}${t.parser === "generic" ? ' · <span class="badge amber">please check</span>' : ""}${t.ignored ? ' · <span class="badge grey">not counted</span>' : ""}${S.ex.edits["payee_cat|" + t.payee.toLowerCase()]?.dirty || S.ex.edits["ignore_tx|" + t.id]?.dirty ? " · ⏳" : ""}</span></span>
+    <span class="amt ${t.direction === "credit" ? "in" : ""}">${t.direction === "credit" ? "+" : ""}${inr(t.amount, t.amount % 1 ? 2 : 0)}</span></button>`;
+}
+function exCharts(spend, first, last, days) {
+  const unit = days <= 45 ? "day" : days <= 200 ? "week" : "month";
+  const weekStart = s => { const x = new Date(s + "T00:00:00"); x.setDate(x.getDate() - (x.getDay() + 6) % 7); return isoD(x); };
+  const keyOf = s => unit === "month" ? s.slice(0, 7) : unit === "week" ? weekStart(s) : s;
+  const buckets = [], cur = new Date((unit === "week" ? weekStart(first) : first) + "T00:00:00"), end = new Date(last + "T00:00:00");
+  if (unit === "month") cur.setDate(1);
+  while (cur <= end && buckets.length < 400) { buckets.push(unit === "month" ? isoD(cur).slice(0, 7) : isoD(cur)); if (unit === "month") cur.setMonth(cur.getMonth() + 1); else cur.setDate(cur.getDate() + (unit === "week" ? 7 : 1)); }
+  const by = Object.fromEntries(buckets.map(k => [k, 0])); spend.forEach(t => { const k = keyOf(t.date); if (k in by) by[k] += t.amount; });
+  const lab = k => { const d = new Date((unit === "month" ? k + "-01" : k) + "T00:00:00");
+    return unit === "month" ? d.toLocaleDateString("en-IN", {month: "narrow"}) : String(d.getDate()); };
+  const long = k => { const d = new Date((unit === "month" ? k + "-01" : k) + "T00:00:00");
+    return unit === "month" ? d.toLocaleDateString("en-IN", {month: "long", year: "numeric"}) : (unit === "week" ? "Week of " : "") + d.toLocaleDateString("en-IN", {day: "numeric", month: "short"}); };
+  columns($("eCol"), buckets.map(k => ({label: lab(k), title: long(k), value: by[k]})), "var(--c1)", "Spending over time");
+  const cats = {}; spend.forEach(t => { const c = cats[t.category] ||= {n: 0, s: 0}; c.n++; c.s += t.amount; });
+  const cl = Object.entries(cats).sort((a, b) => b[1].s - a[1].s), max = cl.length ? cl[0][1].s : 1, tot = sumAmt(spend) || 1;
+  $("eCats").innerHTML = cl.length ? cl.map(([c, v]) => `<button class="crow ${S.fe.cat === c ? "sel" : ""}" data-c="${esc(c)}"><span class="sw" style="background:${catColor(c)}"></span>
+      <span class="nm">${esc(c)} <span class="sub">${v.n}</span></span><span class="trk"><span style="width:${Math.max(1, 100 * v.s / max)}%;background:${catColor(c)}"></span></span>
+      <span class="v">${inr(v.s)}<span class="sub"> ${(100 * v.s / tot).toFixed(0)}%</span></span></button>`).join("") : `<div class="sub">No spending in this period.</div>`;
+  $("eCats").querySelectorAll(".crow").forEach(b => b.onclick = () => { S.fe.cat = S.fe.cat === b.dataset.c ? "" : b.dataset.c; S.fe.shown = 150; render(); });
+  const pay = {}; spend.forEach(t => { const p = pay[t.payee] ||= {n: 0, s: 0}; p.n++; p.s += t.amount; });
+  const pl = Object.entries(pay).sort((a, b) => b[1].s - a[1].s).slice(0, 8), pm = pl.length ? pl[0][1].s : 1;
+  $("ePay").innerHTML = pl.map(([p, v]) => `<div class="crow"><span class="nm">${esc(p)} <span class="sub">${v.n}×</span></span>
+    <span class="trk"><span style="width:${Math.max(1, 100 * v.s / pm)}%;background:var(--c7)"></span></span><span class="v">${inr(v.s)}</span></div>`).join("") || `<div class="sub">No spending in this period.</div>`;
+}
+function txSheet(id) {
+  const t = S.ex.list().find(x => x.id === id); if (!t) return;
+  const same = Object.values(S.ex.tx).filter(x => (x.payee || "").toLowerCase() === t.payee.toLowerCase()).length;
+  openSheet(`<h2>${esc(t.payee)}</h2>
+    <div class="sum2"><div><small>Amount</small><b style="color:${t.direction === "credit" ? "var(--good)" : "inherit"}">${t.direction === "credit" ? "+" : ""}${inr(t.amount, 2)}</b></div>
+      <div><small>Date</small><b>${d8(t.date)}</b></div><div><small>Paid ${t.direction === "credit" ? "into" : "from"}</small><b style="font-size:13.5px">${esc(t.instrument)}</b></div>
+      <div><small>Counted in totals</small><b>${t.ignored ? "No" : "Yes"}</b></div></div>
+    ${t.vpa ? `<p class="hint">UPI: ${esc(t.vpa)}</p>` : ""}<p class="hint">Email: ${esc(t.subject || "")}${t.parser === "generic" ? " · read with the general rule, please check the amount" : ""}</p>
+    <div class="fields">${field(`Category <span class="sub">(for all ${same} payment(s) to this payee)</span>`, sel("category", MM.EXP_CATEGORIES, t.category), "full")}</div>
+    <div class="acts">${t.ignored
+      ? `<button value="count1" class="btn">Count this one again</button>${same > 1 ? `<button value="countall" class="btn">Count all ${same} again</button>` : ""}`
+      : `<button value="off1" class="btn">Don't count this one</button>${same > 1 ? `<button value="offall" class="btn">Don't count any to this payee</button>` : ""}`}</div>
+    <div class="err"></div><div class="acts"><button value="cancel" class="btn" formnovalidate>Close</button><button value="save" class="btn primary grow">Save category</button></div>`,
+    async (fd, act) => {
+      if (act === "save") { if (fd.category !== t.category) await exCommit(() => S.ex.setPayeeCategory(t.payee, fd.category), `${t.payee}: ${fd.category}`); return closeSheet(); }
+      const map = {off1: [true, false], offall: [true, true], count1: [false, false], countall: [false, true]}[act];
+      if (map) { await exCommit(() => S.ex.setIgnored(t.id, map[0], map[1]), map[0] ? "Left out of totals" : "Counted again"); closeSheet(); }
+    });
+}
+async function exCommit(fn, msg) { fn(); await S.ex.save(); if (msg) toast(msg); render(); scheduleExSync(); }
+function exFilterSheet() {
+  const f = S.fe, [a, b] = exRange();
+  openSheet(`<h2>Filter expenses</h2><div class="fields">
+    ${field("Show", sel("kind", [["all", "Everything"], ["spend", "Spending only"], ["moved", "Moved (card bills, transfers…)"], ["in", "Money received"]], f.kind), "full")}
+    ${field("Category", sel("cat", [["", "All categories"], ...MM.EXP_CATEGORIES], f.cat))}${field("Amount at least (₹)", inp("min", f.min, 'inputmode="decimal"'))}
+    ${field("From", inp("from", f.range === "custom" ? f.from : a.startsWith("0000") ? "" : a, 'type="date"'))}${field("To", inp("to", f.range === "custom" ? f.to : b.startsWith("9999") ? "" : b, 'type="date"'))}
+    <label class="check full"><input type="checkbox" name="off" ${f.showOff ? "checked" : ""}> Show payments that are not counted</label></div>
+    <p class="hint">Changing From/To switches to your own dates. The tabs (This month…) switch back.</p>
+    <div class="acts"><button value="clear" class="btn" formnovalidate>Clear</button><button value="ok" class="btn primary grow">Show results</button></div>`,
+    async (fd, act) => {
+      if (act === "clear") Object.assign(f, {kind: "all", cat: "", min: "", showOff: false, range: f.range === "custom" ? "month" : f.range});
+      else {
+        const custom = (fd.from || fd.to) && (fd.from !== (a.startsWith("0000") ? "" : a) || fd.to !== (b.startsWith("9999") ? "" : b));
+        if (custom && fd.from && fd.to && fd.from > fd.to) throw new Error("From must be before To");
+        Object.assign(f, {kind: fd.kind, cat: fd.cat, min: fd.min, showOff: !!fd.off});
+        if (custom) Object.assign(f, {range: "custom", from: fd.from || "0000-00-00", to: fd.to || today()});
+      }
+      f.shown = 150; closeSheet(); render();
+    });
+}
+function skippedSheet() {
+  const list = Object.values(S.ex.skipped).sort((a, b) => (a.date < b.date ? 1 : -1));
+  openSheet(`<h2>Bank emails not counted</h2><p class="hint">These mention an amount but aren't a finished payment (OTP, statement, offer, failed or reversed payment). If one IS a payment, tell me the format so the app can learn it.</p>
+    ${list.map(s => `<div class="hist-e"><b>${d8(s.date)}</b> · ${esc(s.subject)}<div class="ch">${esc(s.snippet)}</div></div>`).join("")}
+    <div class="acts"><button value="cancel" class="btn primary grow">Close</button></div>`, null);
+}
+function renderExpenseSetup() {
+  $("view").innerHTML = `<div class="card"><h3 style="margin:0 0 6px">Your expenses: private to you</h3>
+    <p class="hint">The app reads your bank alert emails through a small script in <b>your own</b> Google account, keeps them in a sheet only you can open,
+      and shows them here. Family members never see them. Gmail access is read-only.</p>
+    <ol class="steps"><li>On a laptop, follow <b>PHONE_SETUP.md → Expenses</b> (about 10 minutes, once).</li>
+      <li>In your "My expenses" sheet: <b>Money Manager → Create a device code…</b> (name it "My phone").</li>
+      <li>Send yourself the Web app URL and the code privately, paste both below, tap <b>Link</b>.</li></ol>
+    <form id="xf"><div class="fields">${field("Web app URL (from your My expenses sheet)", inp("url", "", 'required placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"'), "full")}
+      ${field("Device code", inp("token", "", 'required type="password" autocomplete="off" placeholder="64 letters and numbers"'), "full")}</div>
+      <div class="err" id="xErr"></div><button class="btn primary" style="width:100%;margin-top:8px">Link</button></form></div>
+    <p class="sub" style="margin:0 6px">Expenses are separate from family sharing: the family sheet never receives them.</p>`;
+  $("xf").onsubmit = async e => {
+    e.preventDefault(); const fd = Object.fromEntries(new FormData(e.target)), btn = e.target.querySelector("button");
+    btn.disabled = true; $("xErr").textContent = "Checking…";
+    try {
+      const url = fd.url.trim(), token = fd.token.trim();
+      if (familyOn() && url === S.store.cfg.family_url) throw new Error("That's the FAMILY sheet's address. Use the address of your own private \"My expenses\" sheet.");
+      const who = await MM.makeClient(url, token, undefined, "expenses sheet")("whoami");
+      if (who.kind !== "expenses") throw new Error("That address is not a My expenses script. Use the Web app URL of your private \"My expenses\" sheet.");
+      Object.assign(S.ex.cfg, {exp_url: url, exp_token: token, exp_cursor: 0, settings: who.settings});
+      await S.ex.save(); $("xErr").textContent = ""; toast(`Linked as ${who.device.name}. Reading your bank emails…`, 4000);
+      render(); exSyncNow();
+    } catch (ex2) { $("xErr").textContent = ex2.message; }
+    finally { btn.disabled = false; }
+  };
+}
+let exTimer = null;
+function scheduleExSync(ms = 2500) { if (!S.ex?.linked()) return; clearTimeout(exTimer); exTimer = setTimeout(exSyncNow, ms); }
+async function exSyncNow() {
+  if (!S.ex?.linked() || S.exSyncing) return;
+  S.exSyncing = true; S.exLeft = 0; if (S.view === "expenses") render();
+  try {
+    const call = MM.makeClient(S.ex.cfg.exp_url, S.ex.cfg.exp_token, undefined, "expenses sheet");
+    const rep = await MM.expSync(S.ex, call, r => { S.exLeft = r.remaining || 0; const st = $("exStatus"); if (st) st.firstChild.textContent = `⟳ Reading bank emails… ${S.exLeft ? S.exLeft + " left" : ""}`; });
+    S.exError = ""; S.exErrorCode = "";
+    if (rep.added) toast(`${rep.added} new transaction(s)`);
+  } catch (e) { S.exError = e.code === "offline" ? "Offline: showing what's saved on this phone" : e.message; S.exErrorCode = e.code || "error"; }
+  finally { S.exSyncing = false; S.exLeft = 0; if (S.view === "expenses") render(); }
+}
+
+// ================================================================== LENDING
+const isOverdue = l => l.status === "open" && l.days_since_payment > S.fl.overdueDays;
+function filteredLoans(all) {
+  const f = S.fl, q = f.q.trim().toLowerCase();
+  return all.filter(l => (f.status === "all" || l.status === f.status) && (!f.owner || ownerOf(l) === f.owner) &&
+    (!f.middleman || (l.middleman || "(direct)") === f.middleman) && [...f.tags].every(t => tagsOf(l.tags).includes(t)) &&
+    (!f.from || l.start_date >= f.from) && (!f.to || l.start_date <= f.to) && (!f.overdue || isOverdue(l)) &&
+    (!q || `${l.borrower} ${l.middleman} ${l.tags} ${l.notes} ${ownerOf(l)}`.toLowerCase().includes(q)));
+}
+const LOAN_SORTS = {total_due: ["Biggest balance", (a, b) => b.total_due - a.total_due], interest_due: ["Most interest due", (a, b) => b.interest_due - a.interest_due],
+  start_date: ["Recently lent", (a, b) => (a.start_date < b.start_date ? 1 : -1)], borrower: ["Name A–Z", (a, b) => a.borrower.localeCompare(b.borrower)],
+  days_since_payment: ["Longest without payment", (a, b) => b.days_since_payment - a.days_since_payment]};
+function renderLending() {
+  const all = S.store.listLoans(asof()), rows = filteredLoans(all).sort(LOAN_SORTS[S.fl.sort][1]), open = rows.filter(l => l.status === "open");
+  const sum = (k, a = rows) => a.reduce((t, l) => t + (+l[k] || 0), 0), dueNow = open.reduce((t, l) => t + Math.max(0, l.interest_due), 0), od = open.filter(isOverdue);
+  const nf = activeLoanFilters();
+  const base = new Date(asof().slice(0, 7) + "-01T00:00:00"), months = [];
+  for (let m = 11; m >= 0; m--) { const d = new Date(base); d.setMonth(d.getMonth() - m); months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`); }
+  $("view").innerHTML = (all.length ? kpis([
+    ["Total to collect", inr(sum("outstanding", open) + dueNow), "principal + interest due", "--c7"],
+    ["Interest due now", inr(dueNow), `as of ${d8(asof())}`, "--c5"],
+    ["Principal outstanding", inr(sum("outstanding", open)), `${open.length} open loan(s)`, "--c2"],
+    ["Interest received", inr(sum("interest_paid")), "for the loans shown", "--c6"],
+    ["Expected / month", inr(sum("monthly_interest", open)), "on current balances", "--c3"],
+    ["Overdue", String(od.length), `no payment > ${S.fl.overdueDays} days`, "--c8"],
+  ]) : "") + `
+    <div class="seg" id="lStatus">${[["open", "Open"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => `<button data-v="${v}" class="${S.fl.status === v ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div class="bar"><input type="search" id="lq" placeholder="Search borrower, middleman, tag…" value="${esc(S.fl.q)}">
+      <button class="btn" id="lFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
+    <div class="totals"><span>${rows.length} loan(s) · sorted by ${LOAN_SORTS[S.fl.sort][0].toLowerCase()}</span><span>to collect <b>${inr(sum("outstanding", open) + dueNow)}</b></span></div>
+    ${all.length ? `<details class="card charts" ${S.chartsOpenL ? "open" : ""} id="lCharts"><summary>Charts <span class="chev">▾</span></summary>
+      <div class="sub" style="margin:10px 0 4px">Interest received per month</div><div id="lCol"></div>
+      <div class="sub" style="margin:12px 0 6px">To collect, by middleman</div><div id="lDonut"></div></details>` : ""}
+    <div id="lList">${rows.map(loanCard).join("") || (all.length ? `<div class="empty"><b>No loans match</b>Change the filters or Open/Closed.</div>`
+      : `<div class="empty"><b>No loans yet</b>Tap <b>+</b> to record money you have given on interest.${familyOn() ? "" : "<br><br>To share with family, open the Family tab."}</div>`)}</div>`;
+  if (all.length) {
+    columns($("lCol"), months.map(k => { const d = new Date(k + "-01T00:00:00");
+      return {label: d.toLocaleDateString("en-IN", {month: "narrow"}), title: d.toLocaleDateString("en-IN", {month: "long", year: "numeric"}),
+        value: rows.reduce((t, l) => t + ((l.interest_by_month || {})[k] || 0), 0)}; }), "var(--c6)", "Interest received");
+    const mids = {}; open.forEach(l => { const k = l.middleman || "(direct)"; mids[k] = (mids[k] || 0) + l.total_due; });
+    const cm = colorMap(all.map(l => l.middleman || "(direct)"));
+    donut($("lDonut"), Object.entries(mids).sort((a, b) => b[1] - a[1]).map(([l, v]) => ({label: l, value: v, color: cm[l]})), "To collect");
+    $("lCharts").ontoggle = e => { S.chartsOpenL = e.target.open; };
+  }
+  $("lStatus").onclick = e => { const b = e.target.closest("button"); if (b) { S.fl.status = b.dataset.v; render(); } };
+  $("lq").oninput = e => { S.fl.q = e.target.value; const pos = e.target.selectionStart; renderLending(); const q = $("lq"); q.focus(); q.setSelectionRange(pos, pos); };
+  $("lFilt").onclick = () => loanFilterSheet(all);
+  document.querySelectorAll("#lList [data-id]").forEach(b => b.onclick = () => loanDetail(b.dataset.id));
+}
+function activeLoanFilters() { const f = S.fl; return [f.owner, f.middleman, f.from, f.to, f.overdue].filter(Boolean).length + f.tags.size; }
+function loanCard(l) {
+  const od = isOverdue(l);
+  const last = l.last_payment ? (l.days_since_payment <= 0 ? "paid today" : `paid ${l.days_since_payment}d ago`) : `no payment yet · ${l.days_since_payment}d`;
+  return `<button class="item" data-id="${esc(l.id)}">
+    <div class="row"><span class="t">${esc(l.borrower)}${lock(l)}</span><span class="big">${inr(l.total_due)}</span></div>
+    <div class="row sub"><span>${l.middleman ? `via ${esc(l.middleman)}` : "direct"} · ${esc(ownerOf(l))}'s money${waiting(l)}</span><span>to collect</span></div>
+    <div class="mini"><span>Lent <b>${inr(l.lent)}</b></span><span>${pct(l.rate)}/${l.rate_unit === "month" ? "mo" : "yr"}</span>
+      <span>Interest due <b style="color:${l.interest_due > 0.5 ? "var(--c5)" : "var(--good)"}">${l.interest_due < -0.5 ? "−" + inr(-l.interest_due) + " adv." : inr(l.interest_due)}</b></span>
+      ${l.status === "closed" ? `<span class="badge grey">Closed ${d8(l.closed_date)}</span>` : `<span class="badge ${od ? "red" : "green"}">${last}</span>`}</div>
+    ${tagsOf(l.tags).length ? `<div style="margin-top:6px">${tagsOf(l.tags).map(t => `<span class="tag sm">${esc(t)}</span>`).join("")}</div>` : ""}</button>`;
+}
+function loanFilterSheet(all) {
+  const f = S.fl;
+  openSheet(`<h2>Filter &amp; sort loans</h2><div class="fields">
+    ${field("Sort by", sel("sort", Object.entries(LOAN_SORTS).map(([k, v]) => [k, v[0]]), f.sort), "full")}
+    ${field("Whose money", sel("owner", [["", "Everyone's"], ...uniq(all.map(ownerOf))], f.owner))}
+    ${field("Middleman", sel("middleman", [["", "All"], ...uniq(all.map(l => l.middleman || "(direct)"))], f.middleman))}
+    ${field("Lent from", inp("from", f.from, 'type="date"'))}${field("Lent to", inp("to", f.to, 'type="date"'))}
+    <label class="check full"><input type="checkbox" name="overdue" ${f.overdue ? "checked" : ""}> Only overdue (no payment for more than <input name="days" value="${f.overdueDays}" inputmode="numeric" style="width:64px;padding:6px;margin:0 4px"> days)</label>
+    <div class="full"><div class="sub" style="margin-bottom:6px">Tags (all selected must match)</div><div id="ftags">${uniq(all.flatMap(l => tagsOf(l.tags))).map(t => `<span class="tag${f.tags.has(t) ? " on" : ""}" data-t="${esc(t)}">${esc(t)}</span>`).join("") || `<span class="sub">No tags yet</span>`}</div></div>
+    </div><div class="acts"><button value="clear" class="btn">Clear</button><button value="ok" class="btn primary grow">Show results</button></div>`,
+    async (fd, act) => {
+      if (act === "clear") Object.assign(f, {owner: "", middleman: "", from: "", to: "", overdue: false, sort: "total_due"}), f.tags.clear();
+      else Object.assign(f, {sort: fd.sort, owner: fd.owner, middleman: fd.middleman, from: fd.from, to: fd.to, overdue: !!fd.overdue, overdueDays: Math.max(1, +fd.days || 35)});
+      closeSheet(); render();
+    },
+    fm => fm.querySelectorAll("#ftags .tag").forEach(t => t.onclick = () => { t.classList.toggle("on"); f.tags.has(t.dataset.t) ? f.tags.delete(t.dataset.t) : f.tags.add(t.dataset.t); }));
+}
+function ownerFields(v, rows) {
+  return field("Whose money", inp("owner", v.owner || myName(), 'list="dlOwners" required') + dl("dlOwners", [...memberNames(), ...rows.map(ownerOf)])) +
+    `<label class="check"><input type="checkbox" name="private" ${v.private ? "checked" : ""}> 🔒 Only me</label>`;
+}
+function metaLine(r) {
+  if (!r || !r.created_by) return "";
+  const when = r.updated_at ? new Date(r.updated_at).toLocaleString("en-IN", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "";
+  return `<div class="hint">Added by <b>${esc(r.created_by)}</b>${r.updated_by && when ? ` · changed by <b>${esc(r.updated_by)}</b>, ${esc(when)}` : ""}${r.dirty ? ` · <span class="badge amber">not uploaded yet</span>` : ""}</div>`;
+}
+function loanSheet(l = null) {
+  const v = Object.assign({rate_unit: "month", start_date: today()}, l || {}), rows = S.store.listLoans(asof());
+  openSheet(`<h2>${l ? "Edit loan" : "Lend money"}</h2><div class="fields">
+    ${field("Given to (borrower)", inp("borrower", v.borrower, 'required list="dlB" autocomplete="off"'), "full")}
+    ${field("Amount lent (₹)", inp("principal", v.principal, 'required inputmode="decimal"'))}${field("Date lent", inp("start_date", v.start_date, 'type="date" required'))}
+    ${field("Interest rate (%)", inp("rate", v.rate, 'required inputmode="decimal" placeholder="e.g. 2"'))}${field("Per", sel("rate_unit", [["month", "month (₹ per ₹100)"], ["year", "year"]], v.rate_unit))}
+    ${field("Middleman", inp("middleman", v.middleman, 'list="dlM" placeholder="empty if direct"'))}${field("Expected back (optional)", inp("due_date", v.due_date, 'type="date"'))}
+    ${ownerFields(v, rows)}
+    ${field("Tags (comma separated)", inp("tags", v.tags, 'placeholder="village, business"'), "full")}
+    ${field("Notes", `<textarea name="notes" placeholder="Security, cheque no., witness…">${esc(v.notes || "")}</textarea>`, "full")}
+    <div class="full hint" id="lp"></div></div>
+    ${dl("dlB", rows.map(x => x.borrower))}${dl("dlM", rows.map(x => x.middleman))}
+    <div class="err"></div><div class="acts"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="save" class="btn primary grow">${l ? "Save" : "Add loan"}</button></div>`,
+    async fd => {
+      const id = await commit(() => S.store.saveLoan(Object.assign(fd, {id: l?.id, private: fd.private ? 1 : 0})), l ? "Saved" : "Loan added");
+      l ? loanDetail(id) : closeSheet();
+    },
+    f => { const upd = () => { const p = +String(f.elements.principal.value).replace(/,/g, "") || 0, r = +f.elements.rate.value || 0, m = f.elements.rate_unit.value === "month";
+      $("lp").innerHTML = p && r ? `Interest <b>${inr(p * r / 100 * (m ? 1 : 1 / 12), 2)} a month</b> · ${inr(p * r / 100 * (m ? 12 : 1))} a year (${pct((r * (m ? 12 : 1)).toFixed(2))} yearly)` : ""; };
+      f.addEventListener("input", upd); upd(); });
+}
+function loanDetail(id) {
+  let det; try { det = S.store.loanDetail(id, asof()); } catch (e) { closeSheet(); return toast(e.message); }
+  const l = det.loan, closed = l.status === "closed", KN = {interest: "Interest received", repayment: "Money returned", topup: "Lent more"};
+  const ledger = [`<div class="e"><div class="row"><span><span class="badge blue">Lent</span> ${d8(l.start_date)}</span><b>${inr(l.principal, 2)}</b></div></div>`]
+    .concat(det.payments.map(p => `<div class="e"><div class="row"><span><span class="badge ${p.kind === "interest" ? "green" : p.kind === "repayment" ? "amber" : "blue"}">${KN[p.kind]}</span> ${d8(p.date)}</span>
+      <span><b>${inr(p.amount, 2)}</b><button class="x" data-del="${esc(p.id)}" type="button" aria-label="Delete entry">✕</button></span></div>
+      <div class="sub">${p.to_interest ? `→ interest ${inr(p.to_interest, 2)} ` : ""}${p.to_principal ? `→ principal ${inr(p.to_principal, 2)} ` : ""}· left: ${inr(p.principal_after)} + interest ${p.interest_due_after < -0.005 ? "−" + inr(-p.interest_due_after, 2) + " adv." : inr(p.interest_due_after, 2)}${p.note ? ` · ${esc(p.note)}` : ""}</div></div>`));
+  openSheet(`<h2>${esc(l.borrower)}${lock(l)} ${closed ? `<span class="badge grey">Closed</span>` : `<span class="badge green">Open</span>`}</h2>
+    <div class="hint"><b>${esc(ownerOf(l))}'s money</b> · ${l.middleman ? `via <b>${esc(l.middleman)}</b> · ` : ""}${pct(l.rate)} per ${l.rate_unit} (${pct(l.yearly_rate)} a year) · lent ${d8(l.start_date)}</div>
+    ${metaLine(l)}
+    <div class="sum2">
+      <div><small>Total to collect</small><b>${inr(l.total_due, 2)}</b></div><div><small>Interest due now</small><b style="color:var(--c5)">${l.interest_due < 0 ? "−" + inr(-l.interest_due, 2) + " adv." : inr(l.interest_due, 2)}</b></div>
+      <div><small>Principal outstanding</small><b>${inr(l.outstanding, 2)}</b></div><div><small>Interest received</small><b style="color:var(--good)">${inr(l.interest_paid, 2)}</b></div>
+      <div><small>Total lent</small><b>${inr(l.lent, 2)}</b></div><div><small>Interest / month now</small><b>${inr(l.monthly_interest, 2)}</b></div></div>
+    ${closed ? "" : `<div class="acts" style="margin-top:0"><button value="interest" class="btn primary grow" formnovalidate>+ Interest received</button><button value="repayment" class="btn grow" formnovalidate>Money returned</button></div>`}
+    <h3 style="font-size:15px;margin:16px 0 4px">Entries</h3><div class="ledger">${ledger.join("")}</div>
+    <p class="hint">Money returned pays interest due first; anything more reduces the principal.</p>
+    <div class="err"></div>
+    <div class="acts">${closed ? `<button value="reopen" class="btn" formnovalidate>Reopen</button>` : `<button value="topup" class="btn" formnovalidate>Lend more</button><button value="close" class="btn" formnovalidate>Close loan</button>`}
+      <button value="edit" class="btn" formnovalidate>Edit</button>${familyOn() ? `<button value="history" class="btn" formnovalidate>History</button>` : ""}
+      <button value="statement" class="btn" formnovalidate>Statement</button><button value="delete" class="btn danger" formnovalidate>Delete</button>
+      <button value="cancel" class="btn grow" formnovalidate>Done</button></div>`,
+    async (fd, act) => {
+      if (["interest", "repayment", "topup"].includes(act)) return paySheet(l, act);
+      if (act === "edit") return loanSheet(l);
+      if (act === "history") return historySheet(l.id, `History: ${l.borrower}`, () => loanDetail(l.id));
+      if (act === "close") return closeLoanSheet(l);
+      if (act === "reopen") { await commit(() => S.store.reopenLoan(l.id), "Reopened"); return loanDetail(l.id); }
+      if (act === "statement") return shareCsv(`loan_${l.borrower.replace(/\W+/g, "_")}_${today()}.csv`,
+        ["Date", "Entry", "Amount", "To interest", "To principal", "Principal after", "Interest due after", "Note"],
+        [[l.start_date, "Lent", l.principal, "", "", l.principal, 0, l.notes]].concat(det.payments.map(p => [p.date, KN[p.kind], p.amount, p.to_interest, p.to_principal, p.principal_after, p.interest_due_after, p.note])));
+      if (act === "delete") { if (!confirm(`Delete the loan to ${l.borrower} and its ${det.payments.length} entries?${familyOn() ? " They are archived in the family history." : ""}`)) return;
+        await commit(() => S.store.deleteRow("loans", l.id), "Loan deleted"); return closeSheet(); }
+    },
+    f => f.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+      if (!confirm("Delete this entry? Balances will be recalculated.")) return;
+      await commit(() => S.store.deletePayment(b.dataset.del), "Entry deleted"); loanDetail(l.id); }));
+}
+function paySheet(l, kind) {
+  const title = {interest: "Interest received", repayment: "Money returned", topup: "Lend more money"}[kind];
+  const help = {interest: `Interest due now: <b>${inr(Math.max(0, l.interest_due), 2)}</b>. More than that is kept as advance.`,
+    repayment: `Pays interest due (${inr(Math.max(0, l.interest_due), 2)}) first, then principal (${inr(l.outstanding, 2)}). Full settlement today: <b>${inr(l.total_due, 2)}</b>.`,
+    topup: `Adds to the principal from this date at ${pct(l.rate)} per ${l.rate_unit}.`}[kind];
+  openSheet(`<h2>${title}</h2><div class="hint">${esc(l.borrower)} · ${help}</div><div class="fields">
+    ${field("Amount (₹)", inp("amount", kind === "interest" ? Math.max(0, l.interest_due).toFixed(2) : "", 'required inputmode="decimal"'))}
+    ${field("Date", inp("date", today(), `type="date" required min="${l.start_date}"`))}
+    ${field("Note", inp("note", "", 'placeholder="cash / UPI / via middleman"'), "full")}
+    ${kind === "repayment" ? `<div class="full"><button value="full" class="btn sm" formnovalidate>Fill full settlement</button></div>` : ""}
+    </div><div class="err"></div><div class="acts"><button value="back" class="btn" formnovalidate>Back</button><button value="save" class="btn primary grow">Save</button></div>`,
+    async (fd, act) => {
+      if (act === "back") return loanDetail(l.id);
+      if (act === "full") { $("sheetForm").elements.amount.value = l.total_due.toFixed(2); return; }
+      await commit(() => S.store.addPayment({loan_id: l.id, kind, date: fd.date, amount: fd.amount, note: fd.note}), `${title} saved`);
+      const fresh = S.store.loanDetail(l.id, asof()).loan;
+      if (fresh.status === "open" && fresh.settled && confirm(`${l.borrower} has paid everything back. Close this loan?`))
+        await commit(() => S.store.closeLoan(l.id, fd.date, "Fully repaid"), "Loan closed");
+      loanDetail(l.id);
+    });
+}
+function closeLoanSheet(l) {
+  openSheet(`<h2>Close loan: ${esc(l.borrower)}</h2>
+    <p class="hint">${l.settled ? "Everything has been paid back." : `Still to collect: <b>${inr(l.total_due, 2)}</b>. Record the final repayment first, or tick “close anyway” if the rest was settled or waived.`}</p>
+    <div class="fields">${field("Close date", inp("date", today(), `type="date" required min="${l.start_date}"`))}${field("Note", inp("note", "", 'placeholder="fully repaid / waived"'))}
+    ${l.settled ? "" : `<label class="check full"><input type="checkbox" name="force"> Close anyway (settled outside / waived)</label>`}</div>
+    <div class="err"></div><div class="acts"><button value="back" class="btn" formnovalidate>Back</button><button value="save" class="btn primary grow">Close loan</button></div>`,
+    async (fd, act) => { if (act === "back") return loanDetail(l.id);
+      await commit(() => S.store.closeLoan(l.id, fd.date, fd.note, !!fd.force), "Loan closed"); loanDetail(l.id); });
+}
+
+// ================================================================== INVESTMENTS
+const invState = i => i.status === "closed" ? "closed" : i.matured ? "matured" : "active";
+function filteredInv(all) {
+  const f = S.fi, q = f.q.trim().toLowerCase();
+  return all.filter(i => (f.status === "all" || invState(i) === f.status) && (!f.owner || ownerOf(i) === f.owner) && (!f.kind || i.kind === f.kind) &&
+    (!f.inst || i.institution === f.inst) && (!f.holder || i.holder === f.holder) && [...f.tags].every(t => tagsOf(i.tags).includes(t)) &&
+    (!f.within || (i.days_left != null && i.days_left >= 0 && i.days_left <= +f.within)) &&
+    (!q || `${i.name} ${i.institution} ${i.holder} ${i.notes} ${i.tags} ${i.kind} ${ownerOf(i)}`.toLowerCase().includes(q)));
+}
+const INV_SORTS = {maturity_date: ["Matures soonest", (a, b) => (a.maturity_date || "9999") < (b.maturity_date || "9999") ? -1 : 1],
+  value_today: ["Biggest value", (a, b) => b.value_today - a.value_today], rate: ["Highest rate", (a, b) => b.rate - a.rate],
+  start_date: ["Newest", (a, b) => (a.start_date < b.start_date ? 1 : -1)], name: ["Name A–Z", (a, b) => a.name.localeCompare(b.name)]};
+function renderInvestments() {
+  const all = S.store.listInvestments(asof()), rows = filteredInv(all).sort(INV_SORTS[S.fi.sort][1]), live = rows.filter(i => i.status !== "closed");
+  const inv = live.reduce((a, i) => a + i.principal, 0), val = live.reduce((a, i) => a + i.value_today, 0), earned = live.reduce((a, i) => a + i.interest_earned, 0);
+  const atMat = live.reduce((a, i) => a + (i.maturity_value ?? i.value_today), 0), wRate = inv ? live.reduce((a, i) => a + i.rate * i.principal, 0) / inv : 0;
+  const soon = live.filter(i => i.days_left != null && i.days_left >= 0 && i.days_left <= 30);
+  const nf = [S.fi.owner, S.fi.kind, S.fi.inst, S.fi.holder, S.fi.within].filter(Boolean).length + S.fi.tags.size;
+  $("view").innerHTML = (all.length ? kpis([
+    ["Value today", inr(val), `${live.length} active · invested ${inr(inv)}`, "--c3"], ["Interest so far", inr(earned), "incl. interest paid out", "--c6"],
+    ["Value at maturity", inr(atMat), `+${inr(atMat - val)} still to come`, "--c7"], ["Average rate", pct(wRate.toFixed(2)), "weighted by amount", "--c4"],
+    ["Maturing in 30 days", inr(soon.reduce((a, i) => a + (i.maturity_value || 0), 0)), `${soon.length} investment(s)`, "--c2"],
+  ]) : "") + `
+    <div class="seg" id="iStatus">${[["active", "Active"], ["matured", "Matured"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => `<button data-v="${v}" class="${S.fi.status === v ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div class="bar"><input type="search" id="iq" placeholder="Search name, bank, holder…" value="${esc(S.fi.q)}">
+      <button class="btn" id="iFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
+    <div class="totals"><span>${rows.length} shown · ${INV_SORTS[S.fi.sort][0].toLowerCase()}</span><span>value <b>${inr(rows.reduce((a, i) => a + i.value_today, 0))}</b></span></div>
+    ${all.length ? `<details class="card charts" ${S.chartsOpenI ? "open" : ""} id="iCharts"><summary>Charts <span class="chev">▾</span></summary>
+      <div class="row" style="margin:10px 0 6px"><span class="sub">Where it is</span>${sel("by", [["institution", "By bank"], ["kind", "By type"], ["holder", "By holder"], ["owner", "By whose money"]], S.fi.by).replace("<select", '<select id="iBy" style="border:1px solid var(--line);border-radius:8px;padding:4px;background:var(--surface)"')}</div>
+      <div id="iDonut"></div><div class="sub" style="margin:12px 0 4px">Maturing in the next 12 months</div><div id="iCol"></div></details>` : ""}
+    <div id="iList">${rows.map(invCard).join("") || (all.length ? `<div class="empty"><b>No investments match</b>Change the filters.</div>`
+      : `<div class="empty"><b>No investments yet</b>Tap <b>+</b> to add an FD; value today is worked out automatically.</div>`)}</div>`;
+  if (all.length) {
+    const g = {}; live.forEach(i => { const k = (S.fi.by === "owner" ? ownerOf(i) : i[S.fi.by]) || "(not set)"; g[k] = (g[k] || 0) + i.value_today; });
+    const cm = colorMap(Object.keys(g));
+    donut($("iDonut"), Object.entries(g).sort((a, b) => b[1] - a[1]).map(([l, v]) => ({label: l, value: v, color: cm[l]})), "Value today");
+    const base = new Date(asof().slice(0, 7) + "-01T00:00:00"), months = [];
+    for (let m = 0; m < 12; m++) { const d = new Date(base); d.setMonth(d.getMonth() + m); months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`); }
+    columns($("iCol"), months.map(k => { const d = new Date(k + "-01T00:00:00"); return {label: d.toLocaleDateString("en-IN", {month: "narrow"}),
+      title: d.toLocaleDateString("en-IN", {month: "long", year: "numeric"}), value: live.filter(i => (i.maturity_date || "").slice(0, 7) === k).reduce((a, i) => a + i.maturity_value, 0)}; }), "var(--c7)", "Maturity value");
+    $("iBy").onchange = e => { S.fi.by = e.target.value; render(); };
+    $("iCharts").ontoggle = e => { S.chartsOpenI = e.target.open; };
+  }
+  $("iStatus").onclick = e => { const b = e.target.closest("button"); if (b) { S.fi.status = b.dataset.v; render(); } };
+  $("iq").oninput = e => { S.fi.q = e.target.value; const pos = e.target.selectionStart; renderInvestments(); const q = $("iq"); q.focus(); q.setSelectionRange(pos, pos); };
+  $("iFilt").onclick = () => invFilterSheet(all);
+  document.querySelectorAll("#iList [data-id]").forEach(b => b.onclick = () => invSheet(all.find(i => i.id === b.dataset.id)));
+}
+function invCard(i) {
+  const st = invState(i);
+  const badge = st === "closed" ? `<span class="badge grey">Closed</span>` : st === "matured" ? `<span class="badge amber">Matured</span>`
+    : i.days_left != null ? `<span class="badge ${i.days_left <= 30 ? "red" : i.days_left <= 90 ? "amber" : "green"}">${i.days_left} days left</span>` : `<span class="badge blue">Open-ended</span>`;
+  return `<button class="item" data-id="${esc(i.id)}">
+    <div class="row"><span class="t">${esc(i.name)}${lock(i)}</span><span class="big">${inr(i.value_today)}</span></div>
+    <div class="row sub"><span>${esc([i.institution, i.holder].filter(Boolean).join(" · ") || i.kind)} · ${esc(ownerOf(i))}'s${waiting(i)}</span><span>value today</span></div>
+    <div class="mini"><span>Invested <b>${inr(i.principal)}</b></span><span>${pct(i.rate)} ${i.payout === "payout" ? "paid out" : i.compounding}</span>
+      <span style="color:var(--good)">+${inr(i.interest_earned)}</span>${i.maturity_value != null ? `<span>At maturity <b>${inr(i.maturity_value)}</b></span>` : ""}${badge}</div></button>`;
+}
+function invFilterSheet(all) {
+  const f = S.fi;
+  openSheet(`<h2>Filter &amp; sort investments</h2><div class="fields">
+    ${field("Sort by", sel("sort", Object.entries(INV_SORTS).map(([k, v]) => [k, v[0]]), f.sort), "full")}
+    ${field("Whose money", sel("owner", [["", "Everyone's"], ...uniq(all.map(ownerOf))], f.owner))}${field("Type", sel("kind", [["", "All"], ...uniq(all.map(i => i.kind))], f.kind))}
+    ${field("Bank", sel("inst", [["", "All"], ...uniq(all.map(i => i.institution))], f.inst))}${field("Holder", sel("holder", [["", "All"], ...uniq(all.map(i => i.holder))], f.holder))}
+    ${field("Maturing within", sel("within", [["", "Any time"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]], f.within), "full")}
+    <div class="full"><div class="sub" style="margin-bottom:6px">Tags</div><div id="ftags">${uniq(all.flatMap(i => tagsOf(i.tags))).map(t => `<span class="tag${f.tags.has(t) ? " on" : ""}" data-t="${esc(t)}">${esc(t)}</span>`).join("") || `<span class="sub">No tags yet</span>`}</div></div>
+    </div><div class="acts"><button value="clear" class="btn">Clear</button><button value="ok" class="btn primary grow">Show results</button></div>`,
+    async (fd, act) => {
+      if (act === "clear") Object.assign(f, {owner: "", kind: "", inst: "", holder: "", within: "", sort: "maturity_date"}), f.tags.clear();
+      else Object.assign(f, {sort: fd.sort, owner: fd.owner, kind: fd.kind, inst: fd.inst, holder: fd.holder, within: fd.within});
+      closeSheet(); render();
+    },
+    fm => fm.querySelectorAll("#ftags .tag").forEach(t => t.onclick = () => { t.classList.toggle("on"); f.tags.has(t.dataset.t) ? f.tags.delete(t.dataset.t) : f.tags.add(t.dataset.t); }));
+}
+function invSheet(i = null, prefill = {}) {
+  const v = Object.assign({kind: "FD", compounding: "quarterly", payout: "cumulative", start_date: today(), status: "active"}, i || {}, prefill);
+  const all = S.store.listInvestments(asof()), canRenew = i && i.status !== "closed" && i.maturity_date && i.maturity_date <= today();
+  openSheet(`<h2>${i ? "Edit investment" : "Add investment"}</h2><div class="fields">
+    ${field("Type", sel("kind", MM.INV_KINDS, v.kind))}${field("Name", inp("name", v.name, 'placeholder="SBI 1-year FD"'))}
+    ${field("Bank", inp("institution", v.institution, 'list="dlI"'))}${field("Holder", inp("holder", v.holder, 'list="dlH" placeholder="Self, spouse…"'))}
+    ${field("Amount (₹)", inp("principal", v.principal, 'required inputmode="decimal"'))}${field("Rate (% a year)", inp("rate", v.rate, 'required inputmode="decimal"'))}
+    ${field("Compounding", sel("compounding", [["quarterly", "Quarterly (bank FDs)"], ["monthly", "Monthly"], ["half-yearly", "Half-yearly"], ["yearly", "Yearly"], ["simple", "Simple"]], v.compounding))}
+    ${field("Interest", sel("payout", [["cumulative", "Added to deposit"], ["payout", "Paid out to me"]], v.payout))}
+    ${field("Start date", inp("start_date", v.start_date, 'type="date" required'))}${field("Maturity date", inp("maturity_date", v.maturity_date, 'type="date"'))}
+    ${ownerFields(v, all)}
+    ${field("Tags", inp("tags", v.tags, 'placeholder="tax saver, emergency"'), "full")}
+    ${field("Notes", `<textarea name="notes">${esc(v.notes || "")}</textarea>`, "full")}
+    <label class="check full"><input type="checkbox" name="closed" ${v.status === "closed" ? "checked" : ""}> Closed / withdrawn</label>
+    <div class="full fields" id="cbox" style="display:${v.status === "closed" ? "grid" : "none"}">${field("Closed on", inp("closed_date", v.closed_date || v.maturity_date || today(), 'type="date"'))}
+      ${field("Amount received", inp("closed_amount", v.closed_amount ?? "", 'inputmode="decimal" placeholder="optional"'))}</div>
+    <div class="full hint" id="ip"></div></div>
+    ${dl("dlI", all.map(x => x.institution))}${dl("dlH", all.map(x => x.holder))}${metaLine(i)}
+    <div class="err"></div><div class="acts">${i ? `<button value="delete" class="btn danger" formnovalidate>Delete</button>` : ""}
+      ${i && familyOn() ? `<button value="history" class="btn" formnovalidate>History</button>` : ""}${canRenew ? `<button value="renew" class="btn" formnovalidate>Renew</button>` : ""}
+      <button value="cancel" class="btn" formnovalidate>Cancel</button><button value="save" class="btn primary grow">Save</button></div>`,
+    async (fd, act) => {
+      if (act === "history") return historySheet(i.id, `History: ${i.name}`, () => invSheet(S.store.listInvestments(asof()).find(x => x.id === i.id) || i));
+      if (act === "delete") { if (!confirm(`Delete "${i.name}"?${familyOn() ? " It is archived in the family history." : ""}`)) return; await commit(() => S.store.deleteRow("investments", i.id), "Deleted"); return closeSheet(); }
+      if (act === "renew") {
+        await commit(() => S.store.saveInvestment(Object.assign({}, i, {status: "closed", closed_date: i.maturity_date, closed_amount: i.maturity_value})));
+        const days = MM.daysBetween(i.start_date, i.maturity_date), end = new Date(i.maturity_date + "T00:00:00"); end.setDate(end.getDate() + days);
+        return invSheet(null, {kind: i.kind, name: i.name, institution: i.institution, holder: i.holder, principal: i.maturity_value.toFixed(2), rate: i.rate, compounding: i.compounding,
+          payout: i.payout, start_date: i.maturity_date, maturity_date: end.toISOString().slice(0, 10), tags: i.tags, owner: i.owner, private: i.private, notes: `Renewed from ${inr(i.principal)} deposit of ${d8(i.start_date)}`});
+      }
+      await commit(() => S.store.saveInvestment(Object.assign({}, fd, {id: i?.id, status: fd.closed ? "closed" : "active", private: fd.private ? 1 : 0})), i ? "Saved" : "Investment added");
+      closeSheet();
+    },
+    f => { const upd = () => {
+      const g = n => f.elements[n].value, p = +String(g("principal")).replace(/,/g, "") || 0, r = +g("rate") || 0, st = g("start_date"), mt = g("maturity_date"), po = g("payout") === "payout";
+      $("cbox").style.display = f.elements.closed.checked ? "grid" : "none";
+      if (!p || !st) return $("ip").textContent = "";
+      const on = mt && mt < today() ? mt : today();
+      const vt = po ? p : MM.fdValue(p, r, st, on, g("compounding")), vm = mt ? (po ? p : MM.fdValue(p, r, st, mt, g("compounding"))) : null;
+      $("ip").innerHTML = `Value today <b>${inr(vt, 2)}</b>${vm ? ` · at maturity <b>${inr(vm, 2)}</b>` : ""}${po ? " · interest is paid out" : ""}`; };
+      f.addEventListener("input", upd); upd(); });
+}
+
+// ================================================================== HISTORY
+const FIELD_NAME = {principal: "amount", rate_unit: "rate per", start_date: "start", maturity_date: "maturity", due_date: "due date", closed_date: "closed on",
+  closed_amount: "amount received", close_note: "closing note", only_me: "only me"};
+function fmtChanges(ch) {
+  const empty = x => x === null || x === undefined || x === "" || x === 0 || x === "0" || x === false;
+  const keys = Object.keys(ch || {}).filter(k => !["loan_id", "entered_at"].includes(k) && !(ch[k][0] === null && empty(ch[k][1])));
+  const v = (x, k) => x === null || x === undefined || x === "" ? "—" : x === true ? "yes" : x === false ? "no" : ["principal", "amount", "closed_amount"].includes(k) && !isNaN(+x) ? inr(+x, 2) : String(x);
+  return keys.map(k => `${esc(FIELD_NAME[k] || k.replace(/_/g, " "))}: ${ch[k][0] === null ? "" : esc(v(ch[k][0], k)) + " → "}<b>${esc(v(ch[k][1], k))}</b>`).join(" · ");
+}
+async function historySheet(recordId, title, back) {
+  openSheet(`<h2>${esc(title)}</h2><div class="hint">Loading…</div>`, null);
+  let items;
+  try { items = (await MM.makeClient(S.store.cfg.family_url, S.store.cfg.family_token)("history", {record_id: recordId || "", limit: 200})).items; }
+  catch (e) { return openSheet(`<h2>${esc(title)}</h2><p class="err">${esc(e.message)}</p><div class="acts"><button value="back" class="btn grow" formnovalidate>Back</button></div>`, async () => back ? back() : closeSheet()); }
+  const B = {created: "green", changed: "blue", archived: "red", restored: "amber"};
+  openSheet(`<h2>${esc(title)}</h2><p class="hint">Who changed what, and when. Nothing is erased; deleting archives.</p>
+    ${items.map(h => `<div class="hist-e"><div class="row"><span><b>${esc(h.member)}</b> <span class="badge ${B[h.action] || "grey"}">${esc(h.action)}</span></span>
+      <span class="sub">${esc(new Date(h.time).toLocaleString("en-IN", {day: "numeric", month: "short", year: "2-digit", hour: "2-digit", minute: "2-digit"}))}</span></div>
+      <div>${esc(h.label)}</div>${h.table === "members" ? "" : `<div class="ch">${fmtChanges(h.changes)}</div>`}</div>`).join("") || `<p class="hint">No history yet. Changes appear after they upload.</p>`}
+    <div class="acts">${back ? `<button value="back" class="btn" formnovalidate>Back</button>` : ""}<button value="cancel" class="btn grow" formnovalidate>Close</button></div>`,
+    async (fd, act) => { if (act === "back") back(); });
+}
+
+// ================================================================== FAMILY
+function renderFamily() {
+  const c = S.store.cfg;
+  if (!familyOn()) {
+    $("view").innerHTML = `<div class="card"><b>Share Investments &amp; Lending with family</b>
+      <p class="hint">Uses the same family Google Sheet as the laptops. Your phone keeps its own copy, works offline and syncs when online.</p>
+      <ol class="steps"><li>On your laptop, open Money Manager → 👪 Family → <b>📱 Link a phone</b>. It shows your own Web app URL and access code (the phone uses the same code as your laptop). No laptop? Ask a family member to <b>Create access code</b> for you.</li>
+        <li>Send yourself the <b>Web app URL</b> and the <b>code</b> privately (e.g. WhatsApp "Message yourself").</li><li>Paste both below and tap Connect.</li></ol>
+      <form id="cf"><div class="fields">${field("Web app URL", inp("url", c.family_url || "", 'required placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"'), "full")}
+        ${field("Your access code", inp("token", "", 'required type="password" autocomplete="off" placeholder="64 letters and numbers"'), "full")}</div>
+        <div class="err" id="cerr"></div><div class="acts"><button class="btn primary grow" type="submit">Connect</button></div></form></div>
+      <p class="hint" style="margin:0 6px">Not sharing yet? The app works on its own too: everything stays on this phone.</p>`;
+    $("cf").onsubmit = async e => { e.preventDefault(); const fd = Object.fromEntries(new FormData(e.target)); $("cerr").textContent = "";
+      try { await connect(fd.url, fd.token); } catch (ex) { $("cerr").textContent = ex.message; } };
+    return;
+  }
+  const pend = S.store.pendingCount();
+  $("view").innerHTML = `<div class="card"><div class="row"><b>Connected as ${esc(c.my_name)}</b><span class="badge ${S.error ? "red" : "green"}">${S.error ? "problem" : "ok"}</span></div>
+      <div class="sum2"><div><small>Last synced</small><b>${c.family_last_sync ? esc(new Date(c.family_last_sync).toLocaleString("en-IN", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"})) : "never"}</b></div>
+        <div><small>Waiting to upload</small><b>${pend}</b></div></div>
+      ${S.error ? `<p class="err">${esc(S.error)}</p>` : ""}
+      <div class="acts" style="margin-top:0"><button class="btn primary grow" id="fs">Sync now</button><button class="btn grow" id="fa">Recent activity</button></div></div>
+    ${S.conflicts.length ? `<div class="card" style="border-color:var(--c4)"><b>Changes that were not saved</b><ul class="hint">${S.conflicts.slice(0, 8).map(x => `<li>${esc(x)}</li>`).join("")}</ul>
+      <button class="btn sm" id="fc">Dismiss</button></div>` : ""}
+    <div class="card"><b>Members</b> <span class="sub">(all are admins)</span>
+      ${members().map(m => `<div class="row" style="padding:9px 0;border-bottom:1px solid var(--line)"><span>${esc(m.name)} ${m.name === c.my_name ? `<span class="badge blue">you</span>` : ""}
+        ${m.active ? "" : `<span class="badge grey">disabled</span>`}</span><span>${m.name !== c.my_name ? `<button class="btn sm" data-mset="${esc(m.id)}" data-on="${m.active ? 0 : 1}">${m.active ? "Disable" : "Enable"}</button>` : ""}
+        <button class="btn sm" data-mreset="${esc(m.id)}" data-name="${esc(m.name)}">New code</button></span></div>`).join("")}
+      <form id="af" class="bar" style="margin-top:12px"><input type="search" name="name" placeholder="New member's name" required style="flex:1;border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--surface)"><button class="btn" type="submit">Add</button></form></div>
+    <button class="btn danger" id="fd" style="width:100%">Disconnect this phone</button>`;
+  $("fs").onclick = async () => { await syncNow(); render(); toast(S.error ? "⚠ " + S.error : "Synced"); };
+  $("fa").onclick = () => historySheet("", "Recent family activity");
+  if ($("fc")) $("fc").onclick = () => { S.conflicts = []; render(); };
+  $("fd").onclick = async () => { const p = S.store.pendingCount();
+    if (!confirm(`Stop sharing on this phone?${p ? ` ${p} change(s) have not uploaded yet and will stay only on this phone.` : ""} Your local copy stays.`)) return;
+    Object.assign(S.store.cfg, {family_url: "", family_token: "", family_cursor: 0}); await S.store.save(); S.error = ""; render(); };
+  $("af").onsubmit = async e => { e.preventDefault(); const name = new FormData(e.target).get("name").trim(); if (!name) return;
+    try { const r = await familyCall("member_add", {name}); showCode(r.member.name, r.token); } catch (ex) { alert(ex.message); } };
+  document.querySelectorAll("[data-mset]").forEach(b => b.onclick = async () => { const on = b.dataset.on === "1";
+    if (!on && !confirm("Disable this member? Their code stops working immediately.")) return;
+    try { await familyCall("member_set", {id: b.dataset.mset, active: on}); render(); } catch (ex) { alert(ex.message); } });
+  document.querySelectorAll("[data-mreset]").forEach(b => b.onclick = async () => {
+    if (!confirm(`Make a new access code for ${b.dataset.name}? The old one stops working.`)) return;
+    try { const r = await familyCall("member_reset", {id: b.dataset.mreset}); showCode(r.member.name, r.token); } catch (ex) { alert(ex.message); } });
+}
+async function familyCall(action, payload) {
+  const call = MM.makeClient(S.store.cfg.family_url, S.store.cfg.family_token), r = await call(action, payload);
+  S.store.cfg.family_members = (await call("members")).members; await S.store.save(); return r;
+}
+function showCode(name, token) {
+  openSheet(`<h2>Access code for ${esc(name)}</h2><p class="hint">Give it only to ${esc(name)}, privately. Shown only once. Send the Web app URL along with it.</p>
+    <div class="fields"><label class="full"><input id="codeBox" value="${esc(token)}" readonly style="font-family:monospace;font-size:13px"></label></div>
+    <div class="acts"><button value="share" class="btn" formnovalidate>Share…</button><button value="copy" class="btn" formnovalidate>Copy</button><button value="cancel" class="btn primary grow" formnovalidate>Done</button></div>`,
+    async (fd, act) => {
+      const text = `Money Manager access for ${name}\nWeb app URL: ${S.store.cfg.family_url}\nAccess code: ${token}`;
+      if (act === "share" && navigator.share) return navigator.share({text}).catch(() => {});
+      try { await navigator.clipboard.writeText(act === "share" ? text : token); toast("Copied"); } catch { $("codeBox").select(); document.execCommand("copy"); toast("Copied"); }
+    });
+  render();
+}
+async function connect(url, token) {
+  const call = MM.makeClient(url, token), me = await call("whoami");
+  if (me.kind === "expenses" || !me.member) throw new Error("That's your PRIVATE expenses address. Link it in the Expenses tab; here, use the family sheet's address.");
+  const c = S.store.cfg, same = c.family_url === MM.checkUrl(url) && c.family_member_id === me.member.id, oldName = c.my_name || "Me";
+  Object.assign(c, {family_url: MM.checkUrl(url), family_token: token.trim(), family_member_id: me.member.id, my_name: me.member.name,
+    family_members: me.members || [], family_cursor: same ? c.family_cursor || 0 : 0});
+  // entries made before connecting were stamped with the old name
+  for (const t of ["investments", "loans", "payments"]) S.store.rows(t).forEach(r => ["created_by", "updated_by", "owner"].forEach(k => { if (r[k] === oldName || r[k] === "Me") r[k] = me.member.name; }));
+  await S.store.save();
+  toast(`Connected as ${me.member.name}`);
+  await syncNow();
+  go("lending");
+}
+
+// ================================================================== MORE (settings, backup, lock)
+function renderMore() {
+  const c = S.store.cfg;
+  const xs = S.ex.settings();
+  $("view").innerHTML = `
+    <div class="card"><b>Expenses (private)</b>${S.ex.linked()
+      ? `<p class="hint">Linked to your own "My expenses" sheet · ${Object.keys(S.ex.tx).length} transactions. Settings below apply on all your devices.</p>
+        <form id="xsf"><div class="fields">${field("Bank alert senders (comma separated)", inp("senders", (xs.senders || []).join(", ")), "full")}
+          ${field("Family names (payments to them = family transfers)", inp("family", (xs.family_keywords || []).join(", "), 'placeholder="e.g. surname"'), "full")}
+          ${field("“Large payment” above (₹)", inp("thr", xs.large_threshold, 'inputmode="numeric"'))}</div>
+          <div class="err" id="xsErr"></div><div class="acts"><button class="btn primary">Save</button><button type="button" class="btn danger" id="xUnlink">Unlink this phone</button></div></form>`
+      : `<p class="hint">Not linked. Open the Expenses tab to link your private "My expenses" sheet.</p>`}</div>
+    ${familyOn() ? "" : `<div class="card"><b>Your name</b><p class="hint">Shown as "who added" on entries. When you connect to the family sheet, your member name is used.</p>
+      <form id="nf" class="bar"><input name="n" value="${esc(c.my_name || "")}" placeholder="Your name" style="flex:1;border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--surface)"><button class="btn">Save</button></form></div>`}
+    <div class="card"><b>Values as of</b><p class="hint">See balances and FD values on any date (default: today).</p>
+      <div class="bar"><input type="date" id="asofI" value="${esc(S.asof || today())}" style="flex:1;border:1px solid var(--line);border-radius:12px;padding:9px;background:var(--surface)"><button class="btn" id="asofR">Today</button></div></div>
+    <div class="card"><b>App lock</b><p class="hint">${c.lock ? "On: a PIN is needed to open the app." : "Off. Set a PIN so others can't open your money details."}</p>
+      <div class="acts" style="margin-top:0">${c.lock ? `<button class="btn" id="lkOff">Turn off</button><button class="btn" id="lkChange">Change PIN</button>${c.lock.cred ? "" : `<button class="btn" id="lkBio">Add fingerprint / Face ID</button>`}`
+        : `<button class="btn primary" id="lkOn">Set a PIN</button>`}</div></div>
+    <div class="card"><b>Export &amp; backup</b><p class="hint">CSV files open in Excel or Sheets. A backup holds all Investments &amp; Lending (same file as the laptop's Backup button).</p>
+      <div class="acts" style="margin-top:0"><button class="btn" id="exL">Loans CSV</button><button class="btn" id="exI">Investments CSV</button><button class="btn" id="bk">Backup</button><button class="btn" id="rs">Restore…</button></div></div>
+    <div class="card"><b>About</b><p class="hint">Money Manager ${APP_VERSION} · data stays on this phone${familyOn() ? " and in your family Google Sheet" : ""}. Interest: FDs compound as chosen; lending is simple interest per day (2%/month = 24%/year).</p></div>`;
+  if ($("xsf")) $("xsf").onsubmit = async e => { e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target)), split = v => v.split(",").map(s => s.trim()).filter(Boolean);
+    try {
+      const snd = split(fd.senders), thr = Number(fd.thr);
+      if (!snd.length || snd.some(s => !/^[^\s@]+@[^\s@]+$/.test(s))) throw new Error("Senders must be email addresses, separated by commas");
+      if (!(thr >= 0)) throw new Error("Enter an amount");
+      const cur = S.ex.settings();
+      if (snd.join() !== (cur.senders || []).join()) S.ex.setSetting("senders", snd);
+      if (split(fd.family).join() !== (cur.family_keywords || []).join()) S.ex.setSetting("family_keywords", split(fd.family));
+      if (thr !== Number(cur.large_threshold)) S.ex.setSetting("large_threshold", thr);
+      await S.ex.save(); toast("Saved"); scheduleExSync(500);
+    } catch (ex2) { $("xsErr").textContent = ex2.message; } };
+  if ($("xUnlink")) $("xUnlink").onclick = async () => {
+    const p = S.ex.pendingCount();
+    if (!confirm(`Unlink expenses from this phone? Its copy of your expenses is removed from this phone.${p ? ` ${p} change(s) not uploaded yet will be lost.` : ""} Your "My expenses" sheet keeps everything.`)) return;
+    S.ex = new MM.ExpenseStore(null, S.exPersist.save); await S.ex.save(); toast("Expenses unlinked"); render(); };
+  if ($("nf")) $("nf").onsubmit = async e => { e.preventDefault(); c.my_name = new FormData(e.target).get("n").trim(); await S.store.save(); toast("Saved"); };
+  $("asofI").onchange = e => { S.asof = e.target.value === today() ? "" : e.target.value; toast(`Values shown as of ${d8(asof())}`); };
+  $("asofR").onclick = () => { S.asof = ""; render(); };
+  if ($("lkOn")) $("lkOn").onclick = () => setPin();
+  if ($("lkChange")) $("lkChange").onclick = () => setPin();
+  if ($("lkOff")) $("lkOff").onclick = async () => { if (!confirm("Turn off the app lock?")) return; delete c.lock; await S.store.save(); render(); };
+  if ($("lkBio")) $("lkBio").onclick = addBiometric;
+  $("exL").onclick = () => { const r = filteredLoans(S.store.listLoans(asof()));
+    shareCsv(`lending_${asof()}.csv`, ["Borrower", "Middleman", "Whose money", "Lent on", "Amount lent", "Rate", "Per", "Outstanding", "Interest due", "Total due", "Interest received", "Last payment", "Status", "Tags", "Notes"],
+      r.map(l => [l.borrower, l.middleman, ownerOf(l), l.start_date, l.lent, l.rate, l.rate_unit, l.outstanding, l.interest_due, l.total_due, l.interest_paid, l.last_payment || "", l.status, l.tags, l.notes])); };
+  $("exI").onclick = () => { const r = filteredInv(S.store.listInvestments(asof()));
+    shareCsv(`investments_${asof()}.csv`, ["Type", "Name", "Bank", "Holder", "Whose money", "Amount", "Rate %", "Compounding", "Start", "Maturity", "Value today", "Interest so far", "At maturity", "Status", "Tags"],
+      r.map(i => [i.kind, i.name, i.institution, i.holder, ownerOf(i), i.principal, i.rate, i.compounding, i.start_date, i.maturity_date || "", i.value_today, i.interest_earned, i.maturity_value ?? "", invState(i), i.tags])); };
+  $("bk").onclick = () => shareFile(`investments_lending_backup_${today()}.json`, JSON.stringify(S.store.backup(), null, 1), "application/json");
+  $("rs").onclick = restoreFlow;
+}
+async function shareFile(name, text, type) {
+  const file = new File([text], name, {type});
+  if (navigator.canShare && navigator.canShare({files: [file]})) { try { await navigator.share({files: [file], title: name}); return; } catch (e) { if (e.name === "AbortError") return; } }
+  const a = Object.assign(document.createElement("a"), {href: URL.createObjectURL(file), download: name});
+  document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function shareCsv(name, headers, rows) {
+  const q = v => { let s = String(v ?? "");
+    if (typeof v === "string" && /^[=+@\t\r]|^-[^\d.]/.test(s)) s = "'" + s;  // text that Excel/Sheets would run as a formula
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  return shareFile(name, "﻿" + [headers, ...rows].map(r => r.map(q).join(",")).join("\r\n"), "text/csv");
+}
+function restoreFlow() {
+  const i = Object.assign(document.createElement("input"), {type: "file", accept: ".json,application/json"});
+  i.onchange = () => { const f = i.files[0]; if (!f) return; const rd = new FileReader();
+    rd.onload = async () => { try {
+      const data = JSON.parse(rd.result), mode = confirm("Replace everything on this phone with the backup?\n\nOK = Replace · Cancel = Merge (add / update)") ? "replace" : "merge";
+      const n = await commit(() => S.store.restore(data, mode)); toast(`Restored ${n.investments} investments, ${n.loans} loans, ${n.loan_payments} payments`);
+    } catch (e) { alert(e.message || "That file is not a valid backup"); } };
+    rd.readAsText(f); };
+  i.click();
+}
+
+// ---- app lock: PIN (hashed) + optional fingerprint / Face ID (device check only)
+const sha = async s => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, "0")).join("");
+function setPin() {
+  openSheet(`<h2>Set a PIN</h2><p class="hint">4–8 digits. It locks the app on this phone; it is not your family access code.</p><div class="fields">
+    ${field("New PIN", inp("p1", "", 'type="password" inputmode="numeric" pattern="[0-9]{4,8}" required autocomplete="new-password"'))}
+    ${field("Repeat PIN", inp("p2", "", 'type="password" inputmode="numeric" pattern="[0-9]{4,8}" required autocomplete="new-password"'))}</div>
+    <div class="err"></div><div class="acts"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn primary grow">Save PIN</button></div>`,
+    async fd => { if (!/^\d{4,8}$/.test(fd.p1)) throw new Error("Use 4 to 8 digits"); if (fd.p1 !== fd.p2) throw new Error("The two PINs don't match");
+      const salt = MM.newId(); S.store.cfg.lock = Object.assign(S.store.cfg.lock || {}, {salt, hash: await sha(salt + fd.p1), len: fd.p1.length}); await S.store.save(); closeSheet(); toast("App lock on"); render(); });
+}
+async function addBiometric() {
+  try {
+    if (!window.PublicKeyCredential || !(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())) return alert("This phone or browser doesn't offer fingerprint / Face ID for web apps. The PIN still works.");
+    const cred = await navigator.credentials.create({publicKey: {challenge: crypto.getRandomValues(new Uint8Array(32)), rp: {name: "Money Manager"},
+      user: {id: crypto.getRandomValues(new Uint8Array(16)), name: myName(), displayName: myName()}, pubKeyCredParams: [{type: "public-key", alg: -7}, {type: "public-key", alg: -257}],
+      authenticatorSelection: {authenticatorAttachment: "platform", userVerification: "required"}, timeout: 60000}});
+    S.store.cfg.lock.cred = btoa(String.fromCharCode(...new Uint8Array(cred.rawId))); await S.store.save(); toast("Fingerprint / Face ID added"); render();
+  } catch (e) { if (e.name !== "NotAllowedError") alert("Couldn't add it: " + e.message); }
+}
+let pinBuf = "", hiddenAt = 0, pinFails = 0, pinWaitUntil = 0;
+function showLock() {
+  const L = S.store.cfg.lock; if (!L) return;
+  pinBuf = ""; $("lock").classList.remove("hidden"); drawDots();
+  $("pad").innerHTML = [1, 2, 3, 4, 5, 6, 7, 8, 9, "", 0, "⌫"].map(k => `<button type="button" class="${k === "" ? "blank" : ""}" data-k="${k}">${k}</button>`).join("");
+  $("bioBtn").classList.toggle("hidden", !L.cred);
+  if (L.cred) tryBio();
+}
+function drawDots() { const n = S.store.cfg.lock?.len || Math.max(4, pinBuf.length);
+  $("dots").innerHTML = Array.from({length: n}, (_, i) => `<i class="${i < pinBuf.length ? "f" : ""}"></i>`).join(""); }
+function pinMsg(t) { $("lockMsg").textContent = t; }
+$("pad").onclick = async e => { const b = e.target.closest("button"); if (!b || b.dataset.k === "") return;
+  if (Date.now() < pinWaitUntil) return pinMsg(`Too many wrong tries. Wait ${Math.ceil((pinWaitUntil - Date.now()) / 1000)} s.`);
+  if (b.dataset.k === "⌫") pinBuf = pinBuf.slice(0, -1); else if (pinBuf.length < 8) pinBuf += b.dataset.k;
+  drawDots();
+  const L = S.store.cfg.lock, full = L.len || 8, tryNow = pinBuf;  // older locks have no stored length: check from 4 digits up to 8
+  if (tryNow.length < 4 || (tryNow.length < full && L.len)) return;
+  if ((await sha(L.salt + tryNow)) === L.hash) { pinFails = 0; pinMsg(""); return unlock(); }
+  if (tryNow.length < full || pinBuf !== tryNow) return;
+  pinFails++; $("dots").classList.add("shake");
+  if (pinFails % 5 === 0) pinWaitUntil = Date.now() + 30000;
+  pinMsg(pinFails % 5 === 0 ? "Too many wrong tries. Wait 30 s." : "Wrong PIN");
+  setTimeout(() => { $("dots").classList.remove("shake"); pinBuf = ""; drawDots(); }, 350); };
+async function tryBio() {
+  try { const L = S.store.cfg.lock, id = Uint8Array.from(atob(L.cred), c => c.charCodeAt(0));
+    await navigator.credentials.get({publicKey: {challenge: crypto.getRandomValues(new Uint8Array(32)), allowCredentials: [{type: "public-key", id}], userVerification: "required", timeout: 60000}});
+    unlock(); } catch (e) { /* fall back to PIN */ }
+}
+$("bioBtn").onclick = tryBio;
+$("forgotBtn").onclick = async () => {
+  const p = S.store.pendingCount();
+  if (!confirm(`Forgot your PIN? You can erase this phone's copy and start again.${familyOn() ? " Shared data comes back when you reconnect with your access code." : " Without family sharing, data on this phone is lost unless you have a backup."}${p ? `\n\n${p} change(s) were not uploaded yet and will be lost.` : ""}\n\nErase this phone's copy?`)) return;
+  S.store = new MM.Store(null, S.persist.save); await S.store.save();
+  S.ex = new MM.ExpenseStore(null, S.exPersist.save); await S.ex.save();  // expenses come back when you link again
+  $("lock").classList.add("hidden"); go("family");
+};
+function unlock() { $("lock").classList.add("hidden"); pinBuf = ""; }
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (S.store?.cfg.lock && Date.now() - hiddenAt > 60000 && hiddenAt) showLock();
+  scheduleSync(300);
+  const last = S.ex?.cfg.exp_last_sync ? Date.parse(S.ex.cfg.exp_last_sync) : 0;
+  if (Date.now() - last > 300000) scheduleExSync(500);  // back in the app after 5+ minutes: check for new bank emails
+});
+
+// ================================================================== start
+async function start() {
+  S.persist = MM.idbPersistence();
+  let state = null;
+  try { state = await S.persist.load(); } catch (e) { console.warn("storage", e); }
+  S.store = new MM.Store(state, S.persist.save);
+  S.exPersist = MM.idbPersistence("money-manager", "expenses");
+  let exState = null;
+  try { exState = await S.exPersist.load(); } catch (e) { console.warn("storage", e); }
+  S.ex = new MM.ExpenseStore(exState, S.exPersist.save);
+  if (!navigator.storage?.persisted || !(await navigator.storage.persisted())) navigator.storage?.persist?.().catch(() => {});
+  const h = location.hash.slice(1);
+  S.view = TITLES[h] ? h : S.ex.linked() ? "expenses" : (S.store.listLoans().length || !S.store.listInvestments().length ? "lending" : "investments");
+  render();
+  addEventListener("hashchange", () => { const v = location.hash.slice(1); if (TITLES[v] && v !== S.view) go(v); });
+  if (S.store.cfg.lock) showLock();
+  if (familyOn()) syncNow();
+  if (S.ex.linked()) exSyncNow();
+  setInterval(() => { if (!document.hidden) syncNow(); }, 120000);
+  setInterval(() => { if (!document.hidden) exSyncNow(); }, 600000);  // new bank emails: every 10 minutes while open
+  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+window.MMApp = {state: S, syncNow, render, connect};  // for tests
+start();
+})();
