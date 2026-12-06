@@ -141,7 +141,7 @@
   /* ------------------------------------------------------------ cards & KPIs */
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; margin-bottom: 14px; box-shadow: var(--shadow); }
   .card h3, .card > b:first-child { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
-  .kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 4px 0 16px; }
+  .kpis { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; margin: 4px 0 16px; }
   .kpi { position: relative; overflow: hidden; background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
     padding: 11px 13px 10px; box-shadow: var(--shadow); min-width: 0; }
   .kpi .l { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
@@ -232,11 +232,19 @@
   .sheet form { padding: 8px 18px calc(20px + var(--safe-b)); }
   .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--axis); margin: 10px auto 6px; }
   .sheet h2 { font-size: 21px; margin: 6px 0 12px; font-weight: 750; letter-spacing: -0.02em; }
-  .sheet h2:focus, #sheetForm:focus { outline: none; }
-  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 12px; }
+  /* the title only holds the opening focus (so iPhone doesn't pop a picker); it is never a visible target */
+  .sheet [tabindex="-1"]:focus, #sheetForm:focus { outline: none !important; box-shadow: none !important; }
+  /* minmax(0,…) lets each column shrink below its content's natural width, so wide controls can't push out */
+  .fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 12px; }
+  .fields > * { min-width: 0; }
+  /* iPhone draws date fields wider than their box, centres the text, and shrinks them when empty:
+     make them behave like the text fields beside them */
+  input[type=date] { -webkit-appearance: none; appearance: none; display: block; min-width: 0; max-width: 100%; text-align: left; line-height: 1.25; }
+  input[type=date]::-webkit-date-and-time-value { text-align: left; margin: 0; min-height: 1.25em; }  /* keeps an empty date as tall as a filled one */
+  input[type=date]::-webkit-datetime-edit { padding: 0; }
   .fields .full { grid-column: 1 / -1; }
   .fields label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
-  .fields input:not([type=checkbox]):not([type=radio]), .fields select, .fields textarea { width: 100%; border: 1px solid var(--line-2); background: var(--surface-2); border-radius: var(--r-sm); padding: 12px 12px; font-size: 16px; font-weight: 450; transition: border-color .15s, box-shadow .15s; }
+  .fields input:not([type=checkbox]):not([type=radio]), .fields select, .fields textarea { width: 100%; border: 1px solid var(--line-2); background: var(--surface-2); border-radius: var(--r-sm); padding: 12px 12px; font-size: 16px; font-weight: 450; line-height: 1.25; transition: border-color .15s, box-shadow .15s; }
   .fields textarea { min-height: 64px; }
   .check { flex-direction: row !important; align-items: center; gap: 10px !important; font-size: 15px !important; font-weight: 500 !important; color: var(--ink) !important; padding: 6px 0; }
   /* one drawn tick-box for every theme and every browser (iOS draws its own native box differently) */
@@ -258,12 +266,17 @@
   .fields .check:not(.full) { align-self: end; }
   html[data-style="soft"] .fields .check { min-height: 47px; }
   html[data-style="brutal"] .fields .check { min-height: 53px; }
+  /* every one-line field (text, list, date) is exactly as tall as the tick-box frames, so rows line up */
+  .fields :is(input:not([type=checkbox]):not([type=radio]), select) { box-sizing: border-box; height: 49px; }
+  html[data-style="soft"] .fields :is(input:not([type=checkbox]):not([type=radio]), select) { height: 47px; }
+  html[data-style="brutal"] .fields :is(input:not([type=checkbox]):not([type=radio]), select) { height: 53px; }
+  html:root .fields .check input:not([type=checkbox]):not([type=radio]) { height: auto; }  /* small box inside a tick-box line */
   .fields .check:has(input:checked) { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 10%, var(--t-input-bg, var(--surface-2))); }
   .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
   .acts .grow { flex: 1; }
   .hint { font-size: 12.5px; color: var(--muted); margin: 6px 0; line-height: 1.5; }
   .err { color: var(--critical); font-size: 13px; min-height: 1em; margin-top: 6px; }
-  .sum2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 14px; }
+  .sum2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin: 8px 0 14px; }
   .sum2 div { background: var(--surface-2); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; }
   .sum2 small { display: block; color: var(--muted); font-size: 11.5px; font-weight: 600; } .sum2 b { font-variant-numeric: tabular-nums; font-size: 16px; }
   .ledger { border-top: 1px solid var(--line); }
@@ -353,7 +366,7 @@
     .kpi.hero { padding: 26px 28px; } .kpi.hero .v { font-size: 44px; }
     .seg { display: inline-flex; min-width: 420px; }
     .tools { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
-    .cgrid { grid-template-columns: 1fr 1fr; }
+    .cgrid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     #lList, #iList { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 14px; }
     #lList .item, #iList .item { margin: 0; }
     #lList .empty, #iList .empty { grid-column: 1 / -1; }
@@ -720,7 +733,7 @@
   html[data-style="soft"] .badge, html[data-style="soft"] .tag { box-shadow: 2px 2px 4px var(--sh-lo), -2px -2px 4px var(--sh-hi); }
 
   /* ---- Bento: tiles of different sizes, each in its own colour ---- */
-  html[data-style="bento"] .kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  html[data-style="bento"] .kpis { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
   html[data-style="bento"] .kpi:not(.hero) { background: color-mix(in srgb, var(--k) var(--t-tile-pct), var(--t-tile-mix)); }
   html[data-style="bento"] .kpi .v { letter-spacing: -0.035em; }
   html[data-style="bento"] .kpi.hero { min-height: 150px; display: flex; flex-direction: column; justify-content: flex-end; }
@@ -781,7 +794,7 @@
 
   html[data-style] :is(input:not([type=checkbox]):not([type=radio]), select, textarea):focus { outline: 2px solid var(--accent); outline-offset: 1px; }
   html[data-style] :is(input[type=checkbox], input[type=radio]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  html[data-style] :is(button, a, summary, .thm, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  html[data-style] :is(button, a, summary, .thm, [tabindex]:not([tabindex="-1"])):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   html[data-style="brutal"] :is(input, select, textarea, button, a, summary):focus-visible,
   html[data-style="brutal"] :is(input:not([type=checkbox]):not([type=radio]), select, textarea):focus { outline: 3px solid var(--accent); outline-offset: 2px; }
   /* THEMES:END */
