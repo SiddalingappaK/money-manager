@@ -11,7 +11,7 @@ const d8 = s => s ? new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: 
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.4.1";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -258,11 +258,13 @@ function accountsBlock(accts) {
       <i class="av" style="--a:${a.kind === "card" ? "var(--c4)" : "var(--c7)"}">${a.kind === "card" ? "▭" : "₹"}</i>
       <span class="mid"><span class="p">${esc(a.name)}</span><span class="sub">${esc(balWord(a))} now${a.members.length ? " · + " + a.members.map(m => esc(m.name)).join(", ") : ""}${S.fe.acct === a.id ? ' · <span class="badge blue">showing only this</span>' : ""}</span></span>
       ${a.balance === null ? `<span class="badge amber">Set balance</span>` : `<span class="acb">${inr(a.balance, 2)}</span>`}</button>`).join("")}</div>
+    ${main.length > 1 ? `<p class="hint" style="margin:6px 4px 0">Tap an account to set its balance, rename it, or combine it with another (e.g. a bank account and its debit card).</p>` : ""}
     <div class="bmkey"><span><i class="bm ok"></i>matches the bank's email</span><span><i class="bm est"></i>worked out</span><span><i class="bm fix"></i>corrected</span></div>`;
 }
 function accountSheet(id) {
   const accts = S.ex.accounts(), a = accts.find(x => x.id === id); if (!a) return;
-  const parts = accts.filter(x => x.part_of === id), others = accts.filter(x => !x.part_of && x.id !== id);
+  // Combining: another account (with nothing combined into it) joins this one; this one keeps its name and balance.
+  const parts = accts.filter(x => x.part_of === id), cands = accts.filter(x => !x.part_of && x.id !== id && !x.members.length);
   openSheet(`<h2>${esc(a.name)}</h2>
     <p class="hint">The bank's emails call it <b>${esc(a.label)}</b> · ${a.count} payment${a.count === 1 ? "" : "s"}.</p>
     <div class="sum2"><div><small>${esc(balWord(a))} the app expects now</small><b>${a.balance === null ? "Not set yet" : inr(a.balance, 2)}</b></div>
@@ -274,10 +276,10 @@ function accountSheet(id) {
       <span style="flex:1"><b>${inr(u.amount, 2)}</b> · ${esc(stampText(u.at))}<div class="ch">${u.mark ? `<i class="bm ${u.mark}" style="margin:0 6px 0 2px"></i>${u.mark === "ok" ? "as expected" : esc(diffText(u.diff))}` : "first balance"}</div></span>
       <button value="del:${esc(u.at)}" class="btn" formnovalidate>Delete</button></div>`).join("")}` : ""}
     <div class="fields" style="margin-top:14px">${field("Name", inp("name", a.alias, `maxlength="40" placeholder="${esc(a.label)}"`), "full")}
-      ${parts.length ? "" : field(`Part of another account <span class="sub">(e.g. a debit card of a bank account: one shared balance)</span>`, sel("to", [["", "No, it has its own balance"], ...others.map(x => [x.id, x.name])], ""), "full")}</div>
-    ${parts.map(x => `<div class="hist-e" style="display:flex;align-items:center;gap:8px"><span style="flex:1">Part of this account: <b>${esc(x.name)}</b></span><button value="unlink:${esc(x.id)}" class="btn" formnovalidate>Separate</button></div>`).join("")}
+      ${cands.length ? field(`Combine another account into this one <span class="sub">(e.g. this bank account's debit card: one shared balance)</span>`, sel("to", [["", "No, keep separate"], ...cands.map(x => [x.id, x.name])], ""), "full") : ""}</div>
+    ${parts.map(x => `<div class="hist-e" style="display:flex;align-items:center;gap:8px"><span style="flex:1;min-width:0">Combined into this: <b>${esc(x.name)}</b></span><button value="unlink:${esc(x.id)}" class="btn" formnovalidate>Separate</button></div>`).join("")}
     <div class="err"></div>
-    <div class="acts"><button value="cancel" class="btn" formnovalidate>Close</button><button value="only" class="btn" formnovalidate>${S.fe.acct === id ? "Show all accounts" : "Show only this"}</button><button value="name" class="btn primary grow">Save name</button></div>`,
+    <div class="acts"><button value="cancel" class="btn" formnovalidate>Close</button><button value="only" class="btn" formnovalidate>${S.fe.acct === id ? "Show all accounts" : "Show only this"}</button><button value="name" class="btn primary grow">Save</button></div>`,
     async (fd, act) => {
       if (act === "only") { S.fe.acct = S.fe.acct === id ? "" : id; S.fe.shown = 150; closeSheet(); return render(); }
       if (act.startsWith("del:")) {
@@ -291,8 +293,9 @@ function accountSheet(id) {
       }
       if ((fd.name || "").trim() !== a.alias) await exCommit(() => S.ex.setAlias(id, fd.name || ""), "Name saved");
       if (fd.to) {
-        if (!confirm(`Make ${a.name} part of ${others.find(x => x.id === fd.to).name}? Its payments then count towards that account's balance.`)) return;
-        await exCommit(() => S.ex.linkAccount(id, fd.to), "Joined");
+        const b = cands.find(x => x.id === fd.to);
+        if (!b || !confirm(`Combine ${b.name} into ${a.name}?\n\n${a.name} keeps its name and balance, and payments from ${b.name} count towards it. You can separate them again here.`)) return;
+        await exCommit(() => S.ex.linkAccount(fd.to, id), "Combined");
       }
       closeSheet();
     },
