@@ -126,9 +126,10 @@
     padding: 0 6px var(--safe-b); border-top: 1px solid var(--line);
     background: color-mix(in srgb, var(--surface) 82%, transparent); backdrop-filter: saturate(170%) blur(20px); -webkit-backdrop-filter: saturate(170%) blur(20px); }
   nav.tabs .brand { display: none; }
-  nav.tabs button { flex: 1; border: 0; background: none; display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 3px; font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .01em; }
-  nav.tabs button .ic { display: grid; place-items: center; width: 52px; height: 30px; border-radius: 999px; transition: background .2s, color .2s; }
+  nav.tabs button { flex: 1 1 0; min-width: 0; border: 0; background: none; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 3px; font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .01em; white-space: nowrap; }
+  nav.tabs button .ic { display: grid; place-items: center; width: min(52px, 100%); height: 30px; border-radius: 999px; transition: background .2s, color .2s; }
+  @media (max-width: 340px) { nav.tabs button { font-size: 10px; letter-spacing: 0; } }  /* five tabs fit on the smallest phones */
   nav.tabs button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
   nav.tabs button.on { color: var(--accent-ink); }
   nav.tabs button.on .ic { background: var(--accent-soft); }
@@ -181,6 +182,8 @@
   .seg button.on { background: var(--raise); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.12), 0 4px 12px -6px rgba(0,0,0,.25); }
   .totals { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); margin: 2px 4px 10px; }
   .totals b { color: var(--ink); font-size: 15px; font-weight: 750; }
+  .totals > span:first-child { min-width: 0; }                         /* the description may wrap… */
+  .totals > span:last-child { flex: none; white-space: nowrap; text-align: right; }  /* …the total stays on one line */
 
   /* list items (loans, investments) */
   .item { display: flex; gap: 13px; align-items: flex-start; width: 100%; text-align: left; background: var(--surface); border: 1px solid var(--line);
@@ -243,7 +246,9 @@
   input[type=date]::-webkit-date-and-time-value { text-align: left; margin: 0; min-height: 1.25em; }  /* keeps an empty date as tall as a filled one */
   input[type=date]::-webkit-datetime-edit { padding: 0; }
   .fields .full { grid-column: 1 / -1; }
+  @media (max-width: 340px) { .fields { grid-template-columns: minmax(0, 1fr); } }  /* smallest phones: one field per row, nothing cut off */
   .fields label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+  .fields label:not(.check):not(.full) { justify-content: flex-end; }  /* side-by-side boxes line up even when one label wraps */
   .fields input:not([type=checkbox]):not([type=radio]), .fields select, .fields textarea { width: 100%; border: 1px solid var(--line-2); background: var(--surface-2); border-radius: var(--r-sm); padding: 12px 12px; font-size: 16px; font-weight: 450; line-height: 1.25; transition: border-color .15s, box-shadow .15s; }
   .fields textarea { min-height: 64px; }
   .check { flex-direction: row !important; align-items: center; gap: 10px !important; font-size: 15px !important; font-weight: 500 !important; color: var(--ink) !important; padding: 6px 0; }
@@ -324,6 +329,29 @@
   .txr .amt { font-weight: 750; font-size: 15.5px; white-space: nowrap; }
   .txr .amt.in { color: var(--good); }
   .txr.off { opacity: .5; } .txr.off .amt { text-decoration: line-through; }
+  /* expected balance after a payment, with its check: green = the bank's email states it and it matches, yellow = worked out, red = corrected */
+  .txr .rt { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; }
+  .txr .bal { font-size: 11.5px; color: var(--muted); font-weight: 550; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .bm { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; vertical-align: 1px; margin-left: 5px;
+        background: var(--bmc); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--bmc) 24%, transparent); }
+  .bm.ok { --bmc: var(--good); } .bm.est { --bmc: var(--warn); } .bm.fix { --bmc: var(--critical); }
+  .bmkey { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11.5px; color: var(--muted); margin: 8px 6px 16px; }
+  .bmkey .bm { margin: 0 5px 0 2px; }
+  .txr .acb { font-weight: 750; font-size: 15.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .txr .acb.none { font-size: 12.5px; }
+  /* Expenses: tappable totals (the chosen one keeps a ring), account choice under the period tabs, list filter chips */
+  .kpi[data-k] { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .kpi[data-k]:active { transform: scale(.985); }
+  .kpi.pick { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .kpi.hero.pick { outline-color: var(--ink); }
+  html[data-style="brutal"] .kpi.pick { outline: 4px solid var(--t-on-bg, var(--accent)); outline-offset: 3px; }
+  .kpihint { margin: -6px 6px 14px; font-size: 11.5px; }
+  .bar.topacct { margin: -4px 0 12px; }
+  .bar select { flex: 1; min-width: 0; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 12px; padding: 10px 12px; font: inherit; font-size: 14px; }
+  .totals .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; min-width: 0; }
+  .totals .chips .tag { margin: 0 0 0 4px; }
+  .totals .chips a { margin-left: 2px; }
+  #ePay .crow { width: 100%; text-align: left; background: none; border: 0; color: inherit; font: inherit; padding-left: 0; padding-right: 0; cursor: pointer; }
   .crow { display: grid; grid-template-columns: auto minmax(0, 1.3fr) 1fr auto; gap: 10px; align-items: center; width: 100%; border: 0; background: none; padding: 7px 6px; text-align: left; font-size: 13.5px; border-radius: 10px; }
   button.crow:hover { background: var(--hover); }
   #ePay .crow { grid-template-columns: minmax(0, 1.4fr) 1fr auto; }

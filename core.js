@@ -416,6 +416,110 @@ function categorize(tx, overrides = {}, familyKeywords = []) {
 }
 const EXP_DEFAULTS = {senders: ["alerts@hdfcbank.bank.in", "alerts@hdfcbank.net", "alerts@yes.bank.in"], since_days: 365, family_keywords: [], large_threshold: 10000};
 
+const TX_FIELDS = 2;  // 2: transactions carry received_at and stated_bal; an app that stored fewer fields downloads them all again, once
+
+// Accounts and their virtual balance: a port of account_book() in tracker_core.py (tests/exp_test.html compares both).
+// An account = bank + kind + last digits in the alert. A balance update {amount} at a moment: every payment after it
+// shows the expected balance (that amount, plus money in, minus money out, in the order the emails arrived); payments
+// before it never change. A balance the alert states is the balance from then on. Marks: ok (green) the email's balance
+// is the one expected · est (yellow) the email states none · fix (red) corrected by the email, or by an update made
+// just before this payment · "" no balance known yet.
+const ACCT_KINDS = ["acct_alias", "acct_link", "acct_balance"];
+const EXP_KINDS = ["ignore_tx", "ignore_payee", "payee_cat", "setting", ...ACCT_KINDS];
+// What a downloaded transaction must look like (same rules as apply_pull in expense_link.py).
+const TX_ID = /^[\w:.\-]{1,100}$/, DAY = /^\d{4}-\d\d-\d\d$/, RECEIVED = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);  // would change the lists themselves, not add an entry
+const STAMP_RX = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/, STATED_RX = /^-?\d{1,12}(?:\.\d{1,2})?$/;
+const instrumentLabel = s => String(s || "").replace(/\s*\([^)]*\)\s*$/, "").trim();
+function accountOf(instrument) {
+  const m = /^(\S+)\s+(.*?)\s*(\d{3,})$/.exec(instrumentLabel(instrument));
+  if (!m) return "";
+  const mid = m[2].toLowerCase(), kind = /\bcc\b|credit/.test(mid) ? "cc" : mid.includes("debit") ? "dc" : "ac";
+  return `${m[1].toLowerCase()}|${kind}|${m[3]}`;
+}
+const utcStamp = d => d.toISOString().slice(0, 19) + "Z";
+function txStamp(t) {
+  const r = String(t.received_at || "");
+  return STAMP_RX.test(r) ? r : utcStamp(new Date(String(t.date) + "T23:59:59"));
+}
+const paise = a => Math.floor(Number(a) * 100 + 0.5);
+function balanceValue(v) {
+  if (!v) return null;
+  let a;
+  try { a = JSON.parse(v).amount; } catch (e) { return null; }
+  if (typeof a === "string") { if (!/^\s*-?\d+(\.\d+)?\s*$/.test(a)) return null; a = Number(a); }
+  else if (typeof a !== "number") return null;
+  return Math.abs(a) < 1e11 ? paise(a) : null;
+}
+/** The one accepted form of an account choice, or null (same checks as the script and the laptop). */
+function cleanAcct(kind, key, value) {
+  key = String(key || ""); value = value === null || value === undefined ? "" : String(value);
+  if (!ACCT_KINDS.includes(kind) || !key || key.length > 200) return null;
+  if (kind === "acct_alias") return value.replace(/\s+/g, " ").trim().slice(0, 40);
+  if (kind === "acct_link") return value.length <= 120 && value.trim() !== key ? value.trim() : null;
+  const i = key.lastIndexOf("|");
+  if (i <= 0 || !STAMP_RX.test(key.slice(i + 1))) return null;
+  if (value === "") return "";
+  const p = balanceValue(value);
+  return p === null ? null : `{"amount": ${String(p / 100)}}`;
+}
+function accountBook(txs, choices) {
+  const alias = {}, link = {}, ups = {}, labels = {};
+  for (const [kind, key, value] of choices) {
+    if (kind === "acct_alias" && value) alias[key] = value;
+    else if (kind === "acct_link" && value && value !== key) link[key] = value;
+    else if (kind === "acct_balance") {
+      const i = key.lastIndexOf("|"), acct = key.slice(0, i), at = key.slice(i + 1), p = balanceValue(value);
+      if (i > 0 && STAMP_RX.test(at) && p !== null) (ups[acct] ||= []).push([at, p]);
+    }
+  }
+  for (const t of txs) { const a = accountOf(t.instrument); if (a) { const l = instrumentLabel(t.instrument); (labels[a] ||= {})[l] = (labels[a][l] || 0) + 1; } }
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const eff = a => has(link, a) && !has(link, link[a]) ? link[a] : a;
+  const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+  const label = a => { const ls = labels[a]; return ls ? Object.entries(ls).sort((x, y) => y[1] - x[1] || cmp(x[0], y[0]))[0][0] : a; };
+  const kindOf = a => a.split("|")[1] === "cc" ? "card" : "bank";
+  const groups = {};
+  for (const t of txs) { const a = accountOf(t.instrument); if (a) (groups[eff(a)] ||= []).push(t); }
+  for (const a of Object.keys(ups)) if (eff(a) !== a) { (ups[eff(a)] ||= []).push(...ups[a]); delete ups[a]; }
+  const out = {}, accounts = [];
+  const ids = new Set([...Object.keys(groups), ...Object.keys(ups), ...Object.keys(labels).map(eff)]);
+  for (const aid of ids) {
+    const rows = (groups[aid] || []).map(t => [txStamp(t), String(t.id), t]).sort((x, y) => cmp(x[0], y[0]) || cmp(x[1], y[1]));
+    const upd = (ups[aid] || []).slice().sort((x, y) => cmp(x[0], y[0]) || x[1] - y[1]);
+    let cur = null, i = 0, pending = null;
+    const hist = [];
+    const takeUpdate = ([at, p]) => {
+      if (cur === null) hist.push({at, amount: p / 100, mark: "", diff: null});
+      else { const d = p - cur; hist.push({at, amount: p / 100, mark: d ? "fix" : "ok", diff: d ? d / 100 : null}); if (d) pending = d; }
+      cur = p;
+    };
+    for (const [st, id, t] of rows) {
+      while (i < upd.length && upd[i][0] < st) takeUpdate(upd[i++]);
+      if (cur !== null) cur += (t.direction === "credit" ? 1 : -1) * paise(t.amount);
+      const s = String(t.stated_bal || ""), info = {acct: aid, bal: null, mark: "", diff: null, by: ""};
+      if (STATED_RX.test(s)) {
+        const sp = paise(s);
+        if (cur !== null && sp !== cur) Object.assign(info, {mark: "fix", diff: (sp - cur) / 100, by: "email"});
+        else info.mark = "ok";
+        cur = sp;
+      } else if (cur !== null) info.mark = "est";
+      if (pending !== null) { Object.assign(info, {mark: "fix", diff: pending / 100, by: "you"}); pending = null; }
+      if (cur !== null) info.bal = cur / 100;
+      out[id] = info;
+    }
+    while (i < upd.length) takeUpdate(upd[i++]);
+    const members = Object.keys(labels).filter(a => a !== aid && eff(a) === aid).sort(cmp);
+    accounts.push({id: aid, name: alias[aid] || label(aid), alias: alias[aid] || "", label: label(aid), kind: kindOf(aid), part_of: "",
+      members: members.map(m => ({id: m, name: alias[m] || label(m)})), count: rows.length, balance: cur === null ? null : cur / 100, updates: hist.reverse()});
+  }
+  for (const a of Object.keys(labels)) if (eff(a) !== a)
+    accounts.push({id: a, name: alias[a] || label(a), alias: alias[a] || "", label: label(a), kind: kindOf(a), part_of: eff(a), members: [],
+      count: txs.filter(t => accountOf(t.instrument) === a).length, balance: null, updates: []});
+  accounts.sort((x, y) => (x.part_of ? 1 : 0) - (y.part_of ? 1 : 0) || cmp(x.name.toLowerCase(), y.name.toLowerCase()) || cmp(x.id, y.id));
+  return {tx: out, accounts};
+}
+
 class ExpenseStore {
   constructor(state = null, persist = null) {
     state = state || {};
@@ -443,12 +547,23 @@ class ExpenseStore {
     const p = this.edits["ignore_payee|" + (t.payee || "").toLowerCase()];
     return !!(p && p.value === "1");
   }
-  /** Transactions between two dates with category + "counted" worked out, newest first. */
+  acctChoices() {
+    return Object.values(this.edits).filter(e => ACCT_KINDS.includes(e.kind) && cleanAcct(e.kind, e.key, e.value) !== null).map(e => [e.kind, e.key, e.value]);
+  }
+  /** Accounts with their expected balances, and each transaction's account, balance and colour mark. */
+  book() { return accountBook(Object.values(this.tx), this.acctChoices()); }
+  accounts() { return this.book().accounts; }
+  /** Transactions between two dates with category, "counted", account and expected balance worked out, newest first. */
   list(from = "0000-00-00", to = "9999-99-99") {
-    const ov = this.overrides(), fam = this.settings().family_keywords || [];
+    const ov = this.overrides(), fam = this.settings().family_keywords || [], b = this.book();
+    const names = Object.fromEntries(b.accounts.map(a => [a.id, a.name]));
+    const none = {acct: "", bal: null, mark: "", diff: null, by: ""};
     return Object.values(this.tx).filter(t => t.date >= from && t.date <= to)
-      .map(t => Object.assign({}, t, {category: categorize(t, ov, fam), ignored: this.isIgnored(t)}))
-      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.amount - a.amount));
+      .map(t => { const i = b.tx[t.id] || none;
+        return Object.assign({}, t, {category: categorize(t, ov, fam), ignored: this.isIgnored(t), account: i.acct, account_name: names[i.acct] || "",
+          bal: i.bal, mark: i.mark, diff: i.diff, by: i.by}); })
+      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 :
+        (a.received_at || "") < (b.received_at || "") ? 1 : (a.received_at || "") > (b.received_at || "") ? -1 : b.amount - a.amount));
   }
   firstDate() { let m = null; for (const t of Object.values(this.tx)) if (!m || t.date < m) m = t.date; return m; }
   _edit(kind, key, value) { this.edits[kind + "|" + key] = {kind, key, value: String(value), rev: (this.edits[kind + "|" + key] || {}).rev || 0, dirty: 1}; }
@@ -469,19 +584,59 @@ class ExpenseStore {
     if (!["senders", "since_days", "family_keywords", "large_threshold"].includes(key)) throw new ValidationError("Unknown setting");
     this._edit("setting", key, JSON.stringify(value));
   }
+  _account(id) { const a = this.accounts().find(x => x.id === id); if (!a) throw new ValidationError("Account not found"); return a; }
+  setAlias(id, name) { this._account(id); this._edit("acct_alias", id, cleanAcct("acct_alias", id, name)); }
+  /** Make account `id` part of account `to` (they then share one balance); to = "" separates it again. */
+  linkAccount(id, to) {
+    const a = this._account(id);
+    if (to) { const b = this._account(to); if (to === id || b.part_of || a.members.length) throw new ValidationError("These two can't be joined"); }
+    this._edit("acct_link", id, to || "");
+  }
+  /** "My bank shows this balance now." Payments before this moment keep their balances. Returns the update's time. */
+  addBalance(id, amount, at = utcStamp(new Date())) {
+    const a = this._account(id);
+    if (a.part_of) throw new ValidationError("Update the balance on the account it is part of");
+    const n = typeof amount === "number" ? amount : Number(String(amount ?? "").replace(/,/g, "").trim());
+    if (String(amount ?? "").trim() === "" || !isFinite(n) || !(Math.abs(n) < 1e11)) throw new ValidationError("Enter the balance as a number");
+    const v = cleanAcct("acct_balance", `${id}|${at}`, JSON.stringify({amount: n}));
+    if (v === null) throw new ValidationError("Enter the balance as a number");
+    this._edit("acct_balance", `${id}|${at}`, v);
+    return at;
+  }
+  deleteBalance(id, at) {
+    const e = this.edits[`acct_balance|${id}|${at}`];
+    if (!e || !e.value) throw new ValidationError("Update not found");
+    this._edit("acct_balance", `${id}|${at}`, "");
+  }
   pendingEdits() { return Object.values(this.edits).filter(e => e.dirty).map(e => ({kind: e.kind, key: e.key, value: e.value})); }
   pendingCount() { return Object.values(this.edits).filter(e => e.dirty).length; }
   applyPull(res) {
     let n = 0;
-    for (const t of res.tx || []) { this.tx[t.id] = {id: t.id, date: t.date, amount: Number(t.amount), direction: t.direction, payee: t.payee,
-      vpa: t.vpa || "", instrument: t.instrument || "", parser: t.parser || "", subject: t.subject || ""}; n++; }
-    for (const e of res.edits || []) {
+    // Only well-formed rows are kept: a malformed one (wrong types, odd ids) must never break the screens or the stored lists.
+    const text = (v, n = 300) => String(v ?? "").slice(0, n), safeKey = k => typeof k === "string" && !UNSAFE_KEYS.has(k);
+    for (const t of Array.isArray(res.tx) ? res.tx : []) {
+      const amount = Number(t && t.amount);
+      if (!t || !TX_ID.test(String(t.id)) || UNSAFE_KEYS.has(String(t.id)) || !DAY.test(String(t.date)) || !(amount > 0 && amount < 1e11) ||
+          (t.direction !== "debit" && t.direction !== "credit")) continue;
+      const id = String(t.id), old = this.tx[id] || {}, got = String(t.received_at || "");
+      this.tx[id] = {id, date: String(t.date), amount, direction: t.direction, payee: text(t.payee),
+        vpa: text(t.vpa), instrument: text(t.instrument), parser: text(t.parser, 40), subject: text(t.subject, 200),
+        received_at: RECEIVED.test(got) ? got : old.received_at || "",
+        stated_bal: /^\d{1,12}\.\d\d$/.test(String(t.stated_bal || "")) ? String(t.stated_bal) : old.stated_bal || ""}; n++; }
+    for (const e of Array.isArray(res.edits) ? res.edits : []) {
+      if (!e || !safeKey(e.kind) || !safeKey(e.key) || !EXP_KINDS.includes(e.kind)) continue;
+      e.value = String(e.value ?? "");
       const k = e.kind + "|" + e.key, mine = this.edits[k];
       if (mine && mine.dirty) continue;  // a newer change made here is still waiting to upload
+      if (ACCT_KINDS.includes(e.kind) && cleanAcct(e.kind, e.key, e.value) === null) continue;
       this.edits[k] = {kind: e.kind, key: e.key, value: e.value, rev: e.rev, device: e.device, dirty: 0};
     }
-    for (const s of res.skipped || []) { if (s.gone) delete this.skipped[s.message_id]; else this.skipped[s.message_id] = s; }
-    if (res.settings) this.cfg.settings = res.settings;
+    for (const s of Array.isArray(res.skipped) ? res.skipped : []) {  // message ids come from the emails themselves
+      if (!s || !safeKey(s.message_id) || s.message_id.length > 300) continue;
+      if (s.gone) delete this.skipped[s.message_id];
+      else this.skipped[s.message_id] = {message_id: s.message_id, date: text(s.date, 10), sender: text(s.sender, 200), subject: text(s.subject, 200), snippet: text(s.snippet)};
+    }
+    if (res.settings && typeof res.settings === "object" && !Array.isArray(res.settings)) this.cfg.settings = res.settings;
     if (res.last_scan) this.cfg.last_scan = res.last_scan;
     this.cfg.exp_cursor = Number(res.rev || this.cfg.exp_cursor || 0);
     return n;
@@ -510,8 +665,9 @@ async function expSync(store, call, onProgress = () => {}, maxScans = 40) {
     }
     await store.save();
   }
-  const res = await call("pull", {since: Number(store.cfg.exp_cursor || 0)});
+  const res = await call("pull", {since: (store.cfg.tx_fields || 0) < TX_FIELDS ? 0 : Number(store.cfg.exp_cursor || 0)});
   report.pulled = store.applyPull(res);
+  store.cfg.tx_fields = TX_FIELDS;
   store.cfg.exp_last_sync = new Date().toISOString();
   await store.save();
   return report;
@@ -519,5 +675,5 @@ async function expSync(store, call, onProgress = () => {}, maxScans = 40) {
 
 root.MM = {COMPOUNDING, PAY_KINDS, INV_KINDS, TABLES, ValidationError, FamilyError, fdValue, investmentView, loanLedger, dailyRate,
   Store, sync, makeClient, checkUrl, settings, labelOf, idbPersistence, todayIso, daysBetween, nowUtc, newId, num, tags,
-  EXP_CATEGORIES, NON_SPEND, categorize, ExpenseStore, expSync};
+  EXP_CATEGORIES, NON_SPEND, categorize, ExpenseStore, expSync, accountBook, accountOf, cleanAcct};
 })(typeof window !== "undefined" ? window : globalThis);

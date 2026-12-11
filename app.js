@@ -3,21 +3,23 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-const inr = (n, dp = 0) => "₹" + Number(n || 0).toLocaleString("en-IN", {minimumFractionDigits: dp, maximumFractionDigits: dp});
+const inr = (n, dp = 0) => { const v = Number(n || 0), s = Math.abs(v).toLocaleString("en-IN", {minimumFractionDigits: dp, maximumFractionDigits: dp});
+  return (v < 0 && /[1-9]/.test(s) ? "-₹" : "₹") + s; };  // -₹1,200 (not ₹-1,200); never "-₹0"
 const short = v => v >= 1e7 ? (v / 1e7).toFixed(1).replace(/\.0$/, "") + "Cr" : v >= 1e5 ? (v / 1e5).toFixed(1).replace(/\.0$/, "") + "L" : v >= 1e3 ? (v / 1e3).toFixed(1).replace(/\.0$/, "") + "k" : String(Math.round(v));
 const pct = v => `${(+v).toLocaleString("en-IN", {maximumFractionDigits: 2})}%`;
 const d8 = s => s ? new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: "2-digit", month: "short", year: "numeric"}) : "—";
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.3.8";
+const APP_VERSION = "1.4.0";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
   fl: {q: "", status: "open", owner: "", middleman: "", tags: new Set(), overdue: false, overdueDays: 35, from: "", to: "", sort: "total_due"},
   fi: {q: "", status: "active", owner: "", kind: "", inst: "", holder: "", tags: new Set(), within: "", sort: "maturity_date", by: "institution"},
   ex: null, exPersist: null, exSyncing: false, exError: "", exErrorCode: "", exLeft: 0,
-  fe: {range: "month", from: "", to: "", q: "", cat: "", kind: "all", min: "", showOff: false, shown: 150},
+  // Expenses: range and acct (top) drive totals, charts and list; kind (a tapped total), cat, min and q only filter the list.
+  fe: {range: "month", from: "", to: "", q: "", cat: "", acct: "", kind: "", min: "", shown: 150},
 };
 const asof = () => S.asof || today();
 const myName = () => S.store.cfg.my_name || "Me";
@@ -25,6 +27,7 @@ const familyOn = () => !!(S.store && S.store.cfg.family_url && S.store.cfg.famil
 const members = () => (S.store.cfg.family_members || []);
 const memberNames = () => uniq([myName(), ...members().filter(m => m.active).map(m => m.name)]);
 const ownerOf = r => r.owner || r.created_by || myName();
+const moneyOf = r => { const o = ownerOf(r); return o === "Me" ? "My money" : `${o}'s money`; };  // never "Me's money"
 
 // ------------------------------------------------------------------ toast / sheet
 function toast(msg, ms = 2800) { const t = $("toast"); t.textContent = msg; t.classList.remove("hidden"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.add("hidden"), ms); }
@@ -151,7 +154,9 @@ function columns(el, items, color, label) {
     if (items.length <= 12) s += `<text x="${L + i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(it.label)}</text>`; });
   el.innerHTML = s + `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/></svg>`;
 }
-const kpis = list => `<div class="kpis">${list.map(([l, v, s, c], i) => `<div class="kpi${i ? "" : " hero"}" style="--k:var(${c})"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("")}</div>`;
+// A tile with a 5th item (k) can be tapped: it then carries data-k, and "pick" when it is the chosen one.
+const kpis = (list, pick = "") => `<div class="kpis">${list.map(([l, v, s, c, k], i) => `<div class="kpi${i ? "" : " hero"}${k && k === pick ? " pick" : ""}" style="--k:var(${c})"${k
+  ? ` data-k="${k}" role="button" tabindex="0" aria-pressed="${k === pick}"` : ""}><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("")}</div>`;
 
 // ------------------------------------------------------------------ navigation
 const TITLES = {expenses: "Expenses", lending: "Lending", investments: "Investments", family: "Family", more: "More"};
@@ -197,14 +202,16 @@ function stackedCols(el, items, label) {
   });
   el.innerHTML = s + `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/></svg>`;
 }
-const EX_RANGES = [["month", "This month"], ["lastmonth", "Last month"], ["3m", "3 months"], ["12m", "12 months"], ["all", "All"]];
+const EX_RANGES = [["month", "This month"], ["lastmonth", "Last month"], ["3m", "3 months"], ["6m", "6 months"], ["12m", "12 months"], ["all", "All"], ["custom", "Custom"]];
 const isoD = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 function exRange() {
   const f = S.fe, t = new Date(), y = t.getFullYear(), m = t.getMonth();
   if (f.range === "custom" && f.from && f.to) return [f.from, f.to];
   return {month: [isoD(new Date(y, m, 1)), isoD(t)], lastmonth: [isoD(new Date(y, m - 1, 1)), isoD(new Date(y, m, 0))],
-    "3m": [isoD(new Date(y, m - 2, 1)), isoD(t)], "12m": [isoD(new Date(y, m - 11, 1)), isoD(t)]}[f.range] || ["0000-00-00", "9999-99-99"];
+    "3m": [isoD(new Date(y, m - 2, 1)), isoD(t)], "6m": [isoD(new Date(y, m - 5, 1)), isoD(t)],
+    "12m": [isoD(new Date(y, m - 11, 1)), isoD(t)]}[f.range] || ["0000-00-00", "9999-99-99"];
 }
+const shortD = s => new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: "numeric", month: "short", year: s.slice(0, 4) === today().slice(0, 4) ? undefined : "2-digit"});
 function exPrevRange(f, t) {
   if (f.startsWith("0000")) return null;
   const a = new Date(f + "T00:00:00"), b = new Date(t + "T00:00:00"), days = Math.round((b - a) / 864e5) + 1;
@@ -213,45 +220,134 @@ function exPrevRange(f, t) {
 }
 const isSpend = t => t.direction === "debit" && !MM.NON_SPEND.includes(t.category);
 const sumAmt = a => a.reduce((s, t) => s + t.amount, 0);
+// What each tappable total lists. The totals count only counted payments, so their lists do too.
+const exThreshold = () => +S.ex.settings().large_threshold || 10000;
+const EX_KINDS = {
+  spend: ["Spent", t => !t.ignored && isSpend(t)],
+  moved: ["Moved, not spent", t => !t.ignored && t.direction === "debit" && !isSpend(t)],
+  in: ["Received", t => !t.ignored && t.direction === "credit"],
+  large: [() => `Above ${inr(exThreshold())}`, (t, thr) => !t.ignored && t.direction === "debit" && t.amount > thr],
+  off: ["Not counted", t => t.ignored],
+};
+const exKindName = k => { const n = EX_KINDS[k][0]; return typeof n === "function" ? n() : n; };
+/** The list below the charts: the period and account are already applied; this adds the tapped total, category, amount and search. */
 function exFiltered(rows) {
-  const f = S.fe, q = f.q.trim().toLowerCase();
-  return rows.filter(t => (f.showOff || !t.ignored) && (!f.cat || t.category === f.cat) && (!f.min || t.amount >= +f.min) &&
-    (f.kind === "all" || (f.kind === "spend" && isSpend(t)) || (f.kind === "moved" && t.direction === "debit" && !isSpend(t)) || (f.kind === "in" && t.direction === "credit")) &&
-    (!q || `${t.payee} ${t.vpa} ${t.instrument} ${t.amount} ${t.category} ${t.subject}`.toLowerCase().includes(q)));
+  const f = S.fe, q = f.q.trim().toLowerCase(), kt = EX_KINDS[f.kind] ? EX_KINDS[f.kind][1] : null, thr = exThreshold();
+  return rows.filter(t => (!kt || kt(t, thr)) && (!f.cat || t.category === f.cat) && (!f.min || t.amount >= +f.min) &&
+    (!q || `${t.payee} ${t.vpa} ${t.instrument} ${t.account_name} ${t.amount} ${t.category} ${t.subject}`.toLowerCase().includes(q)));
+}
+// ------------------------------------------------------------------ accounts and their expected balance
+const MARK_WORD = {ok: "matches the bank", est: "worked out", fix: "corrected"};
+const CSV_MARK = {ok: "matches the bank", est: "worked out (email states no balance)", fix: "corrected"};  // same words as the laptop's CSV
+const diffText = d => `${inr(Math.abs(d), 2)} ${d > 0 ? "more" : "less"} than expected`;
+function markText(t) {
+  if (t.mark === "ok") return "The bank's email states this balance, and it is the one expected.";
+  if (t.mark === "est") return "Worked out from the last known balance: this email states no balance.";
+  if (t.mark === "fix" && t.by === "email") return `The bank's email states this balance: ${diffText(t.diff)}. The app now uses the bank's figure.`;
+  if (t.mark === "fix") return `You updated the balance just before this payment: ${diffText(t.diff)}. Worked out from your update.`;
+  return "";
+}
+const markDot = t => t.mark ? `<i class="bm ${t.mark}" role="img" aria-label="${esc(MARK_WORD[t.mark])}"></i>` : "";
+const balWord = a => a.kind === "card" ? "Available limit" : "Balance";
+const stampText = s => new Date(s).toLocaleString("en-IN", {day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true});
+const mainAccounts = accts => accts.filter(a => !a.part_of);
+function accountsBlock(accts) {
+  const main = mainAccounts(accts); if (!main.length) return "";
+  const unset = main.filter(a => a.balance === null).length;
+  return `<div class="dhead"><span>Accounts</span><span>${unset ? `${unset} to set` : ""}</span></div><div class="grp" id="eAccts">${main.map(a => `<button class="txr" data-acct="${esc(a.id)}">
+      <i class="av" style="--a:${a.kind === "card" ? "var(--c4)" : "var(--c7)"}">${a.kind === "card" ? "▭" : "₹"}</i>
+      <span class="mid"><span class="p">${esc(a.name)}</span><span class="sub">${esc(balWord(a))} now${a.members.length ? " · + " + a.members.map(m => esc(m.name)).join(", ") : ""}${S.fe.acct === a.id ? ' · <span class="badge blue">showing only this</span>' : ""}</span></span>
+      ${a.balance === null ? `<span class="badge amber">Set balance</span>` : `<span class="acb">${inr(a.balance, 2)}</span>`}</button>`).join("")}</div>
+    <div class="bmkey"><span><i class="bm ok"></i>matches the bank's email</span><span><i class="bm est"></i>worked out</span><span><i class="bm fix"></i>corrected</span></div>`;
+}
+function accountSheet(id) {
+  const accts = S.ex.accounts(), a = accts.find(x => x.id === id); if (!a) return;
+  const parts = accts.filter(x => x.part_of === id), others = accts.filter(x => !x.part_of && x.id !== id);
+  openSheet(`<h2>${esc(a.name)}</h2>
+    <p class="hint">The bank's emails call it <b>${esc(a.label)}</b> · ${a.count} payment${a.count === 1 ? "" : "s"}.</p>
+    <div class="sum2"><div><small>${esc(balWord(a))} the app expects now</small><b>${a.balance === null ? "Not set yet" : inr(a.balance, 2)}</b></div>
+      <div><small>${a.updates.length ? "You last set it" : "Comes from"}</small><b style="font-size:13.5px">${a.updates.length ? esc(stampText(a.updates[0].at)) : a.balance === null ? "—" : "the bank's emails"}</b></div></div>
+    <div class="fields">${field(`${esc(balWord(a))} your bank shows now (₹)`, inp("amount", "", 'inputmode="decimal" autocomplete="off" placeholder="e.g. 25,000.50"'), "full")}</div>
+    <p class="hint" id="balDiff">Payments before now keep their balances; each later payment works from this figure. When a bank email states the balance itself, that figure is used from then on.</p>
+    <div class="acts" style="margin-top:4px"><button value="bal" class="btn primary grow">Save balance</button></div>
+    ${a.updates.length ? `<div class="ctitle" style="margin-top:16px">Balances you set</div>${a.updates.map(u => `<div class="hist-e" style="display:flex;align-items:center;gap:8px">
+      <span style="flex:1"><b>${inr(u.amount, 2)}</b> · ${esc(stampText(u.at))}<div class="ch">${u.mark ? `<i class="bm ${u.mark}" style="margin:0 6px 0 2px"></i>${u.mark === "ok" ? "as expected" : esc(diffText(u.diff))}` : "first balance"}</div></span>
+      <button value="del:${esc(u.at)}" class="btn" formnovalidate>Delete</button></div>`).join("")}` : ""}
+    <div class="fields" style="margin-top:14px">${field("Name", inp("name", a.alias, `maxlength="40" placeholder="${esc(a.label)}"`), "full")}
+      ${parts.length ? "" : field(`Part of another account <span class="sub">(e.g. a debit card of a bank account: one shared balance)</span>`, sel("to", [["", "No, it has its own balance"], ...others.map(x => [x.id, x.name])], ""), "full")}</div>
+    ${parts.map(x => `<div class="hist-e" style="display:flex;align-items:center;gap:8px"><span style="flex:1">Part of this account: <b>${esc(x.name)}</b></span><button value="unlink:${esc(x.id)}" class="btn" formnovalidate>Separate</button></div>`).join("")}
+    <div class="err"></div>
+    <div class="acts"><button value="cancel" class="btn" formnovalidate>Close</button><button value="only" class="btn" formnovalidate>${S.fe.acct === id ? "Show all accounts" : "Show only this"}</button><button value="name" class="btn primary grow">Save name</button></div>`,
+    async (fd, act) => {
+      if (act === "only") { S.fe.acct = S.fe.acct === id ? "" : id; S.fe.shown = 150; closeSheet(); return render(); }
+      if (act.startsWith("del:")) {
+        if (!confirm("Delete this balance update? Payments after it will be worked out from the one before.")) return;
+        await exCommit(() => S.ex.deleteBalance(id, act.slice(4)), "Balance update deleted"); return accountSheet(id);
+      }
+      if (act.startsWith("unlink:")) { await exCommit(() => S.ex.linkAccount(act.slice(7), ""), "Separated"); return accountSheet(id); }
+      if (act === "bal") {
+        if (a.part_of) throw new Error("Update the balance on the account it is part of");
+        await exCommit(() => S.ex.addBalance(id, fd.amount), `${a.name}: balance saved`); return closeSheet();
+      }
+      if ((fd.name || "").trim() !== a.alias) await exCommit(() => S.ex.setAlias(id, fd.name || ""), "Name saved");
+      if (fd.to) {
+        if (!confirm(`Make ${a.name} part of ${others.find(x => x.id === fd.to).name}? Its payments then count towards that account's balance.`)) return;
+        await exCommit(() => S.ex.linkAccount(id, fd.to), "Joined");
+      }
+      closeSheet();
+    },
+    f => { const amt = f.elements.amount; amt.oninput = () => {
+      const v = Number(amt.value.replace(/,/g, "")), h = $("balDiff");
+      if (a.balance === null || amt.value.trim() === "" || isNaN(v)) return;
+      h.textContent = Math.round(v * 100) === Math.round(a.balance * 100) ? "Same as the app expected." : `${diffText(v - a.balance)}: payments after now will be worked out from your figure.`; }; });
 }
 function renderExpenses() {
   const ex = S.ex;
   if (!ex.linked()) return renderExpenseSetup();
-  const [from, to] = exRange(), all = ex.list(from, to), live = all.filter(t => !t.ignored), st = ex.settings();
+  const accts = ex.accounts();
+  if (S.fe.acct && !accts.some(a => a.id === S.fe.acct && !a.part_of)) S.fe.acct = "";  // joined into another meanwhile
+  const inAcct = t => !S.fe.acct || t.account === S.fe.acct;  // the account filter applies to the totals too, as on the laptop
+  const [from, to] = exRange(), all = ex.list(from, to).filter(inAcct), live = all.filter(t => !t.ignored), st = ex.settings();
   const spend = live.filter(isSpend), moved = live.filter(t => t.direction === "debit" && !isSpend(t)), credits = live.filter(t => t.direction === "credit");
   const thr = +st.large_threshold || 10000, large = live.filter(t => t.direction === "debit" && t.amount > thr), total = sumAmt(spend);
   const pr = exPrevRange(from, to), first = ex.firstDate();
   let vs = "";
-  if (pr && first && pr[0] >= first) { const prev = sumAmt(ex.list(pr[0], pr[1]).filter(t => !t.ignored && isSpend(t)));
+  if (pr && first && pr[0] >= first) { const prev = sumAmt(ex.list(pr[0], pr[1]).filter(t => inAcct(t) && !t.ignored && isSpend(t)));
     if (prev > 0) { const d = (total - prev) / prev * 100; vs = ` · ${d >= 0 ? "▲" : "▼"} ${Math.abs(d).toFixed(0)}% vs before`; } }
   const lastD = to.startsWith("9999") || to > today() ? today() : to, firstD = from.startsWith("0000") ? (first || today()) : from;
   const days = Math.max(1, Math.round((new Date(lastD) - new Date(firstD)) / 864e5) + 1);
-  const rows = exFiltered(all), nf = [S.fe.cat, S.fe.min, S.fe.kind !== "all", S.fe.showOff, S.fe.range === "custom"].filter(Boolean).length;
-  const shown = rows.slice(0, S.fe.shown), skipped = Object.keys(ex.skipped).length;
+  if (!EX_KINDS[S.fe.kind]) S.fe.kind = "";
+  const rows = exFiltered(all), nf = [S.fe.cat, S.fe.min].filter(Boolean).length;
+  const shown = rows.slice(0, S.fe.shown), skipped = Object.keys(ex.skipped).length, off = all.filter(t => t.ignored);
   const days8 = {}; shown.forEach(t => { (days8[t.date] ||= []).push(t); });
   const list = Object.entries(days8).map(([d, ts]) => { const sp = sumAmt(ts.filter(t => !t.ignored && isSpend(t)));
     return `<div class="dhead"><span>${dayLabel(d)}</span><span>${sp ? inr(sp) : ""}</span></div><div class="grp">${ts.map(txRow).join("")}</div>`; }).join("");
+  const main = mainAccounts(accts);
+  const chip = (id, label) => ` · <button type="button" class="tag sm on" id="${id}" aria-label="Remove filter: ${esc(label)}">${esc(label)} ✕</button>`;
+  const nChips = [S.fe.kind, S.fe.cat, S.fe.min, S.fe.q.trim()].filter(Boolean).length;
+  const [sumLabel, sumVal] = S.fe.kind ? ["total", sumAmt(rows)] : ["spent", sumAmt(rows.filter(t => !t.ignored && isSpend(t)))];
   $("view").innerHTML = `${exStatusLine()}
-    <div class="seg" id="exRange">${EX_RANGES.map(([v, l]) => `<button data-v="${v}" class="${S.fe.range === v ? "on" : ""}">${l}</button>`).join("")}</div>
-    ${kpis([["Spent", inr(total), `${spend.length} payments${vs}`, "--c1"],
+    <div class="seg" id="exRange" aria-label="Period">${EX_RANGES.map(([v, l]) => `<button data-v="${v}" class="${S.fe.range === v ? "on" : ""}">${
+      v === "custom" && S.fe.range === "custom" ? `${shortD(from)} – ${shortD(to)}` : l}</button>`).join("")}</div>
+    ${main.length ? `<div class="bar topacct"><select id="eAcct" aria-label="Account">${[["", "All accounts"], ...main.map(a => [a.id, a.name])]
+      .map(([v, l]) => `<option value="${esc(v)}"${v === S.fe.acct ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></div>` : ""}
+    ${accountsBlock(accts)}
+    ${kpis([["Spent", inr(total), `${spend.length} payments${vs}`, "--c1", "spend"],
       [days > 62 ? "Average per month" : "Average per day", inr(days > 62 ? total / (days / 30.44) : total / days), `${days} days`, "--c7"],
-      ["Moved, not spent", inr(sumAmt(moved)), "card bills, transfers, investing", "--c4"],
-      ["Received", inr(sumAmt(credits)), `${credits.length} credits`, "--c3"],
-      [`Above ${inr(thr)}`, String(large.length), inr(sumAmt(large)), "--c2"],
-      ["Not counted", String(all.length - live.length), "left out of all totals", "--c8"]])}
+      ["Moved, not spent", inr(sumAmt(moved)), "card bills, transfers, investing", "--c4", "moved"],
+      ["Received", inr(sumAmt(credits)), `${credits.length} credits`, "--c3", "in"],
+      [`Above ${inr(thr)}`, String(large.length), inr(sumAmt(large)), "--c2", "large"],
+      ["Not counted", String(off.length), off.length ? `${inr(sumAmt(off))} left out of totals` : "left out of all totals", "--c8", "off"]], S.fe.kind)}
+    <p class="sub kpihint">Tap a total to list only those payments.</p>
     <details class="card charts" ${chartsOpen("E") ? "open" : ""} id="eCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody">
       <div class="ctitle">Spending per ${days <= 45 ? "day" : days <= 200 ? "week" : "month"}</div><div id="eCol"></div>
-      <div class="cgrid"><div><div class="ctitle">By category · tap to filter</div><div id="eCats"></div></div>
-      <div><div class="ctitle">Top payees</div><div id="ePay"></div></div></div></div></details>
-    <div class="bar"><input type="search" id="eq" placeholder="Search payee, amount, category…" value="${esc(S.fe.q)}">
+      <div class="cgrid"><div><div class="ctitle">By category · tap to list</div><div id="eCats"></div></div>
+      <div><div class="ctitle">Top payees · tap to list</div><div id="ePay"></div></div></div></div></details>
+    <div class="bar" id="eBar"><input type="search" id="eq" placeholder="Search payments" aria-label="Search payee, amount, account or category" title="Search payee, amount, account or category" value="${esc(S.fe.q)}">
       <button class="btn" id="eFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
-    <div class="totals"><span>${rows.length} shown${S.fe.cat ? ` · <span class="tag sm on" id="eClr">${esc(S.fe.cat)} ✕</span>` : ""}</span>
-      <span>spent <b>${inr(sumAmt(rows.filter(t => !t.ignored && isSpend(t))))}</b></span></div>
+    <div class="totals"><span class="chips">${rows.length} shown${S.fe.kind ? chip("eClrK", exKindName(S.fe.kind)) : ""}${S.fe.cat ? chip("eClr", S.fe.cat) : ""}${
+      S.fe.min ? chip("eClrM", `≥ ${inr(+S.fe.min)}`) : ""}${S.fe.q.trim() ? chip("eClrQ", `“${S.fe.q.trim()}”`) : ""}${nChips > 1 ? ` · <a href="#" id="eClrAll">Clear all</a>` : ""}</span>
+      <span>${sumLabel} <b>${inr(sumVal)}</b></span></div>
     <div id="eList">${list || (Object.keys(ex.tx).length ? `<div class="empty"><b>Nothing here</b>Try another period or clear the filters.</div>`
       : `<div class="empty"><b>No transactions yet</b>${S.exSyncing ? "Reading your bank emails…" : "Tap the status above to read your bank emails."}</div>`)}</div>
     ${rows.length > S.fe.shown ? `<button class="btn" id="eMore" style="width:100%">Show more (${rows.length - S.fe.shown} left)</button>` : ""}
@@ -260,14 +356,29 @@ function renderExpenses() {
   exCharts(spend, firstD, lastD, days);
   $("exStatus").onclick = () => { if (!S.exSyncing) exSyncNow(); };
   $("eCharts").ontoggle = e => setChartsOpen("E", e.target.open);
-  $("exRange").onclick = e => { const b = e.target.closest("button"); if (b) { S.fe.range = b.dataset.v; S.fe.shown = 150; render(); } };
+  const seg = $("exRange"), onB = seg.querySelector(".on");  // keep the chosen period in view in the scrolling tabs
+  if (onB) seg.scrollLeft = Math.max(0, onB.offsetLeft - (seg.clientWidth - onB.offsetWidth) / 2);
+  seg.onclick = e => { const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.v === "custom") return exCustomSheet();
+    S.fe.range = b.dataset.v; S.fe.shown = 150; render(); };
+  if ($("eAcct")) $("eAcct").onchange = e => { S.fe.acct = e.target.value; S.fe.shown = 150; render(); };
+  const toList = () => $("eBar").scrollIntoView({behavior: "smooth", block: "start"});
+  document.querySelectorAll(".kpis .kpi[data-k]").forEach(el => {
+    const pick = () => { S.fe.kind = S.fe.kind === el.dataset.k ? "" : el.dataset.k; S.fe.shown = 150; render(); if (S.fe.kind) toList(); };
+    el.onclick = pick; el.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } };
+  });
   $("eq").oninput = e => { S.fe.q = e.target.value; S.fe.shown = 150; const pos = e.target.selectionStart; renderExpenses(); const q = $("eq"); q.focus(); q.setSelectionRange(pos, pos); };
   $("eFilt").onclick = exFilterSheet;
-  if ($("eClr")) $("eClr").onclick = () => { S.fe.cat = ""; render(); };
+  const clr = (id, fn) => { if ($(id)) $(id).onclick = e => { e.preventDefault(); fn(); S.fe.shown = 150; render(); }; };
+  clr("eClrK", () => { S.fe.kind = ""; }); clr("eClr", () => { S.fe.cat = ""; }); clr("eClrM", () => { S.fe.min = ""; }); clr("eClrQ", () => { S.fe.q = ""; });
+  clr("eClrAll", () => Object.assign(S.fe, {kind: "", cat: "", min: "", q: ""}));
+  document.querySelectorAll("#eAccts [data-acct]").forEach(b => b.onclick = () => accountSheet(b.dataset.acct));
   if ($("eMore")) $("eMore").onclick = () => { S.fe.shown += 300; renderExpenses(); };
   if ($("eSkip")) $("eSkip").onclick = e => { e.preventDefault(); skippedSheet(); };
   if ($("eCsv")) $("eCsv").onclick = e => { e.preventDefault(); shareCsv(`expenses_${from.startsWith("0000") ? "all" : from + "_to_" + to}.csv`,
-    ["Date", "Payee", "Amount", "Type", "Category", "Paid from/to", "Counted"], rows.map(t => [t.date, t.payee, t.amount.toFixed(2), t.direction, t.category, t.instrument, t.ignored ? "no" : "yes"])); };
+    ["Date", "Time (email received)", "Payee", "Amount", "Type", "Category", "Account", "Paid from/to", "Counted", "Expected balance after", "Balance check"],
+    rows.slice().reverse().map(t => [t.date, txTime(t, true), t.payee, t.amount.toFixed(2), t.direction, t.category, t.account_name, t.instrument, t.ignored ? "no" : "yes",
+      t.bal === null ? "" : t.bal.toFixed(2), CSV_MARK[t.mark] || ""])); };
   document.querySelectorAll("#eList [data-tx]").forEach(b => b.onclick = () => txSheet(b.dataset.tx));
 }
 const exportLink = () => `<a href="#" id="eCsv">Export these as CSV</a>`;
@@ -282,11 +393,20 @@ function dayLabel(d) {
 }
 const initials = s => (String(s || "?").replace(/[^A-Za-z0-9\s]/g, " ").trim().split(/\s+/).filter(w => !/^(mr|mrs|ms|dr|www|com|the)$/i.test(w)).slice(0, 2).map(w => w[0]).join("") || "₹").toUpperCase();
 const avColor = s => `var(--c${[...String(s || "")].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % 8 + 1})`;
+// When the bank's email arrived: "9:24 pm", or with its own date if that is not the payment's date.
+function txTime(t, csv) {
+  const d = t.received_at ? new Date(t.received_at) : null; if (!d || isNaN(d)) return "";
+  const same = isoD(d) === t.date;
+  if (csv) { const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; return same ? hm : `${isoD(d)} ${hm}`; }
+  const tm = d.toLocaleTimeString("en-IN", {hour: "numeric", minute: "2-digit", hour12: true});
+  return same ? tm : `email ${d.toLocaleDateString("en-IN", {day: "numeric", month: "short"})}, ${tm}`;
+}
 function txRow(t) {
   return `<button class="txr ${t.ignored ? "off" : ""}" data-tx="${esc(t.id)}">
     <i class="av" style="--a:${t.direction === "credit" ? "var(--good)" : CAT_COLOR[t.category] ? catColor(t.category) : "var(--ink-2)"}">${esc(initials(t.payee))}</i>
-    <span class="mid"><span class="p">${esc(t.payee)}</span><span class="sub">${esc(t.category)} · ${esc(t.instrument)}${t.parser === "generic" ? ' · <span class="badge amber">please check</span>' : ""}${t.ignored ? ' · <span class="badge grey">not counted</span>' : ""}${S.ex.edits["payee_cat|" + t.payee.toLowerCase()]?.dirty || S.ex.edits["ignore_tx|" + t.id]?.dirty ? " · ⏳" : ""}</span></span>
-    <span class="amt ${t.direction === "credit" ? "in" : ""}">${t.direction === "credit" ? "+" : ""}${inr(t.amount, t.amount % 1 ? 2 : 0)}</span></button>`;
+    <span class="mid"><span class="p">${esc(t.payee)}</span><span class="sub">${txTime(t) ? esc(txTime(t)) + " · " : ""}${esc(t.category)} · ${esc(t.account_name || t.instrument)}${t.parser === "generic" ? ' · <span class="badge amber">please check</span>' : ""}${t.ignored ? ' · <span class="badge grey">not counted</span>' : ""}${S.ex.edits["payee_cat|" + t.payee.toLowerCase()]?.dirty || S.ex.edits["ignore_tx|" + t.id]?.dirty ? " · ⏳" : ""}</span></span>
+    <span class="rt"><span class="amt ${t.direction === "credit" ? "in" : ""}">${t.direction === "credit" ? "+" : ""}${inr(t.amount, t.amount % 1 ? 2 : 0)}</span>
+      ${t.bal === null || t.bal === undefined ? "" : `<span class="bal" title="Expected balance after this payment">${inr(t.bal, t.bal % 1 ? 2 : 0)}${markDot(t)}</span>`}</span></button>`;
 }
 function exCharts(spend, first, last, days) {
   const unit = days <= 45 ? "day" : days <= 200 ? "week" : "month";
@@ -308,20 +428,24 @@ function exCharts(spend, first, last, days) {
   $("eCats").innerHTML = cl.length ? cl.map(([c, v]) => `<button class="crow ${S.fe.cat === c ? "sel" : ""}" data-c="${esc(c)}"><span class="sw" style="background:${catColor(c)}"></span>
       <span class="nm">${esc(c)} <span class="sub">${v.n}</span></span><span class="trk"><span style="width:${Math.max(1, 100 * v.s / max)}%;--cc:${catColor(c)}"></span></span>
       <span class="v">${inr(v.s)}<span class="sub"> ${(100 * v.s / tot).toFixed(0)}%</span></span></button>`).join("") : `<div class="sub">No spending in this period.</div>`;
-  $("eCats").querySelectorAll(".crow").forEach(b => b.onclick = () => { S.fe.cat = S.fe.cat === b.dataset.c ? "" : b.dataset.c; S.fe.shown = 150; render(); });
+  const toList = () => $("eBar")?.scrollIntoView({behavior: "smooth", block: "start"});
+  $("eCats").querySelectorAll(".crow").forEach(b => b.onclick = () => { S.fe.cat = S.fe.cat === b.dataset.c ? "" : b.dataset.c; S.fe.shown = 150; render(); if (S.fe.cat) toList(); });
   const pay = {}; spend.forEach(t => { const p = pay[t.payee] ||= {n: 0, s: 0, c: t.category}; p.n++; p.s += t.amount; });
   const pl = Object.entries(pay).sort((a, b) => b[1].s - a[1].s).slice(0, 8), pm = pl.length ? pl[0][1].s : 1;
-  $("ePay").innerHTML = pl.map(([p, v]) => `<div class="crow"><span class="nm">${esc(p)} <span class="sub">${v.n}×</span></span>
-    <span class="trk"><span style="width:${Math.max(1, 100 * v.s / pm)}%;--cc:${catColor(v.c)}"></span></span><span class="v">${inr(v.s)}</span></div>`).join("") || `<div class="sub">No spending in this period.</div>`;
+  $("ePay").innerHTML = pl.map(([p, v]) => `<button class="crow" data-p="${esc(p)}"><span class="nm">${esc(p)} <span class="sub">${v.n}×</span></span>
+    <span class="trk"><span style="width:${Math.max(1, 100 * v.s / pm)}%;--cc:${catColor(v.c)}"></span></span><span class="v">${inr(v.s)}</span></button>`).join("") || `<div class="sub">No spending in this period.</div>`;
+  $("ePay").querySelectorAll(".crow").forEach(b => b.onclick = () => { S.fe.q = b.dataset.p; S.fe.shown = 150; render(); toList(); });
 }
 function txSheet(id) {
   const t = S.ex.list().find(x => x.id === id); if (!t) return;
   const same = Object.values(S.ex.tx).filter(x => (x.payee || "").toLowerCase() === t.payee.toLowerCase()).length;
   openSheet(`<h2>${esc(t.payee)}</h2>
     <div class="sum2"><div><small>Amount</small><b style="color:${t.direction === "credit" ? "var(--good)" : "inherit"}">${t.direction === "credit" ? "+" : ""}${inr(t.amount, 2)}</b></div>
-      <div><small>Date</small><b>${d8(t.date)}</b></div><div><small>Paid ${t.direction === "credit" ? "into" : "from"}</small><b style="font-size:13.5px">${esc(t.instrument)}</b></div>
-      <div><small>Counted in totals</small><b>${t.ignored ? "No" : "Yes"}</b></div></div>
-    ${t.vpa ? `<p class="hint">UPI: ${esc(t.vpa)}</p>` : ""}<p class="hint">Email: ${esc(t.subject || "")}${t.parser === "generic" ? " · read with the general rule, please check the amount" : ""}</p>
+      <div><small>Date${txTime(t) ? " and time" : ""}</small><b>${d8(t.date)}${txTime(t) ? `<br>${esc(txTime(t))}` : ""}</b></div><div><small>Paid ${t.direction === "credit" ? "into" : "from"}</small><b style="font-size:13.5px">${esc(t.account_name || t.instrument)}</b>${t.account_name && t.account_name !== t.instrument ? `<small>${esc(t.instrument)}</small>` : ""}</div>
+      <div><small>Counted in totals</small><b>${t.ignored ? "No" : "Yes"}</b></div>
+      ${t.account ? `<div style="grid-column:1/-1"><small>Expected balance after</small><b>${t.bal === null ? "Not known yet" : inr(t.bal, 2)}${markDot(t)}</b>
+        <small style="font-weight:500;margin-top:3px">${t.bal === null ? "Set this account's current balance (tap it under Accounts) and later payments will show one." : esc(markText(t))}</small></div>` : ""}</div>
+    ${t.vpa ? `<p class="hint">UPI: ${esc(t.vpa)}</p>` : ""}<p class="hint">Email: ${esc(t.subject || "")}${t.parser === "generic" ? " · read with the general rule, please check the amount" : ""}${txTime(t) ? ". The time is when this email arrived." : ""}</p>
     <div class="fields">${field(`Category <span class="sub">(for all ${same} payment(s) to this payee)</span>`, sel("category", MM.EXP_CATEGORIES, t.category), "full")}</div>
     <div class="acts">${t.ignored
       ? `<button value="count1" class="btn">Count this one again</button>${same > 1 ? `<button value="countall" class="btn">Count all ${same} again</button>` : ""}`
@@ -334,24 +458,36 @@ function txSheet(id) {
     });
 }
 async function exCommit(fn, msg) { fn(); await S.ex.save(); if (msg) toast(msg); render(); scheduleExSync(); }
+/** Filters for the list only (totals and charts keep showing the whole period and account). */
 function exFilterSheet() {
-  const f = S.fe, [a, b] = exRange();
-  openSheet(`<h2>Filter expenses</h2><div class="fields">
-    ${field("Show", sel("kind", [["all", "Everything"], ["spend", "Spending only"], ["moved", "Moved (card bills, transfers…)"], ["in", "Money received"]], f.kind), "full")}
-    ${field("Category", sel("cat", [["", "All categories"], ...MM.EXP_CATEGORIES], f.cat))}${field("Amount at least (₹)", inp("min", f.min, 'inputmode="decimal"'))}
-    ${field("From", inp("from", f.range === "custom" ? f.from : a.startsWith("0000") ? "" : a, 'type="date"'))}${field("To", inp("to", f.range === "custom" ? f.to : b.startsWith("9999") ? "" : b, 'type="date"'))}
-    <label class="check full"><input type="checkbox" name="off" ${f.showOff ? "checked" : ""}> Show payments that are not counted</label></div>
-    <p class="hint">Changing From/To switches to your own dates. The tabs (This month…) switch back.</p>
+  const f = S.fe;
+  openSheet(`<h2>Filter the list</h2><div class="fields">
+    ${field("Category", sel("cat", [["", "All categories"], ...MM.EXP_CATEGORIES], f.cat), "full")}${field("Amount at least (₹)", inp("min", f.min, 'inputmode="decimal" autocomplete="off"'), "full")}</div>
+    <p class="hint">These narrow the list only. The totals and charts follow the period and account at the top; tap a total to list just those payments.</p>
+    <div class="err"></div>
     <div class="acts"><button value="clear" class="btn" formnovalidate>Clear</button><button value="ok" class="btn primary grow">Show results</button></div>`,
     async (fd, act) => {
-      if (act === "clear") Object.assign(f, {kind: "all", cat: "", min: "", showOff: false, range: f.range === "custom" ? "month" : f.range});
+      if (act === "clear") Object.assign(f, {cat: "", min: ""});
       else {
-        const custom = (fd.from || fd.to) && (fd.from !== (a.startsWith("0000") ? "" : a) || fd.to !== (b.startsWith("9999") ? "" : b));
-        if (custom && fd.from && fd.to && fd.from > fd.to) throw new Error("From must be before To");
-        Object.assign(f, {kind: fd.kind, cat: fd.cat, min: fd.min, showOff: !!fd.off});
-        if (custom) Object.assign(f, {range: "custom", from: fd.from || "0000-00-00", to: fd.to || today()});
+        const min = String(fd.min || "").replace(/,/g, "").trim();
+        if (min && !(+min >= 0)) throw new Error("Enter the amount as a number");
+        Object.assign(f, {cat: fd.cat, min});
       }
       f.shown = 150; closeSheet(); render();
+    });
+}
+/** Your own period: drives the totals, charts and list, like the other period tabs. */
+function exCustomSheet() {
+  const f = S.fe, [a, b] = exRange();
+  openSheet(`<h2>Custom period</h2><div class="fields">
+    ${field("From", inp("from", f.range === "custom" ? f.from : a.startsWith("0000") ? "" : a, 'type="date" required'))}
+    ${field("To", inp("to", f.range === "custom" ? f.to : b.startsWith("9999") ? today() : b, 'type="date" required'))}</div>
+    <div class="err"></div>
+    <div class="acts"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn primary grow">Show this period</button></div>`,
+    async fd => {
+      if (!fd.from || !fd.to) throw new Error("Pick both dates");
+      if (fd.from > fd.to) throw new Error("From must be before To");
+      Object.assign(f, {range: "custom", from: fd.from, to: fd.to, shown: 150}); closeSheet(); render();
     });
 }
 function skippedSheet() {
@@ -367,7 +503,7 @@ function renderExpenseSetup() {
     <ol class="steps"><li>On a laptop, follow <b>PHONE_SETUP.md → Expenses</b> (about 10 minutes, once).</li>
       <li>In your "My expenses" sheet: <b>Money Manager → Create a device code…</b> (name it "My phone").</li>
       <li>Send yourself the Web app URL and the code privately, paste both below, tap <b>Link</b>.</li></ol>
-    <form id="xf"><div class="fields">${field("Web app URL (from your My expenses sheet)", inp("url", "", 'required placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"'), "full")}
+    <form id="xf"><div class="fields">${field("Web app URL (from your My expenses sheet)", inp("url", "", 'required placeholder="https://script.google.com/…" autocomplete="off"'), "full")}
       ${field("Device code", inp("token", "", 'required type="password" autocomplete="off" placeholder="64 letters and numbers"'), "full")}</div>
       <div class="err" id="xErr"></div><button class="btn primary" style="width:100%;margin-top:8px">Link</button></form></div>
     <p class="sub" style="margin:0 6px">Expenses are separate from family sharing: the family sheet never receives them.</p>`;
@@ -427,7 +563,7 @@ function renderLending() {
     ["Overdue", String(od.length), `no payment > ${S.fl.overdueDays} days`, "--c8"],
   ]) : "") + `
     <div class="seg" id="lStatus">${[["open", "Open"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => `<button data-v="${v}" class="${S.fl.status === v ? "on" : ""}">${l}</button>`).join("")}</div>
-    <div class="bar"><input type="search" id="lq" placeholder="Search borrower, middleman, tag…" value="${esc(S.fl.q)}">
+    <div class="bar"><input type="search" id="lq" placeholder="Search loans" aria-label="Search borrower, middleman or tag" title="Search borrower, middleman or tag" value="${esc(S.fl.q)}">
       <button class="btn" id="lFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
     <div class="totals"><span>${rows.length} loan(s) · sorted by ${LOAN_SORTS[S.fl.sort][0].toLowerCase()}</span><span>to collect <b>${inr(sum("outstanding", open) + dueNow)}</b></span></div>
     ${all.length ? `<details class="card charts" ${chartsOpen("L") ? "open" : ""} id="lCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody cgrid">
@@ -455,7 +591,7 @@ function loanCard(l) {
   const last = l.last_payment ? (l.days_since_payment <= 0 ? "paid today" : `paid ${l.days_since_payment}d ago`) : `no payment yet · ${l.days_since_payment}d`;
   return `<button class="item" data-id="${esc(l.id)}"><i class="av" style="--a:${avColor(l.borrower)}">${esc(initials(l.borrower))}</i><div class="ib">
     <div class="row"><span class="t">${esc(l.borrower)}${lock(l)}</span><span class="big">${inr(l.total_due)}</span></div>
-    <div class="row sub"><span>${l.middleman ? `via ${esc(l.middleman)}` : "direct"} · ${esc(ownerOf(l))}'s money${waiting(l)}</span><span>to collect</span></div>
+    <div class="row sub"><span>${l.middleman ? `via ${esc(l.middleman)}` : "direct"} · ${esc(moneyOf(l))}${waiting(l)}</span><span>to collect</span></div>
     <div class="mini"><span>Lent <b>${inr(l.lent)}</b></span><span>${pct(l.rate)}/${l.rate_unit === "month" ? "mo" : "yr"}</span>
       <span>Interest due <b ${l.interest_due > 0.5 ? `class="due"` : `style="color:var(--good)"`}>${l.interest_due < -0.5 ? "−" + inr(-l.interest_due) + " adv." : inr(l.interest_due)}</b></span>
       ${l.status === "closed" ? `<span class="badge grey">Closed ${d8(l.closed_date)}</span>` : `<span class="badge ${od ? "red" : "green"}">${last}</span>`}</div>
@@ -493,7 +629,7 @@ function loanSheet(l = null) {
   openSheet(`<h2>${l ? "Edit loan" : "Lend money"}</h2><div class="fields">
     ${field("Given to (borrower)", inp("borrower", v.borrower, 'required list="dlB" autocomplete="off"'), "full")}
     ${field("Amount lent (₹)", inp("principal", v.principal, 'required inputmode="decimal"'))}${field("Date lent", inp("start_date", v.start_date, 'type="date" required'))}
-    ${field("Interest rate (%)", inp("rate", v.rate, 'required inputmode="decimal" placeholder="e.g. 2"'))}${field("Per", sel("rate_unit", [["month", "month (₹ per ₹100)"], ["year", "year"]], v.rate_unit))}
+    ${field("Interest rate (%)", inp("rate", v.rate, 'required inputmode="decimal" placeholder="e.g. 2"'))}${field("Per (₹ per ₹100)", sel("rate_unit", [["month", "month"], ["year", "year"]], v.rate_unit))}
     ${field("Middleman", inp("middleman", v.middleman, 'list="dlM" placeholder="empty if direct"'))}${field("Expected back (optional)", inp("due_date", v.due_date, 'type="date"'))}
     ${ownerFields(v, rows)}
     ${field("Tags (comma separated)", inp("tags", v.tags, 'placeholder="village, business"'), "full")}
@@ -518,7 +654,7 @@ function loanDetail(id) {
       <span><b>${inr(p.amount, 2)}</b><button class="x" data-del="${esc(p.id)}" type="button" aria-label="Delete entry">✕</button></span></div>
       <div class="sub">${p.to_interest ? `→ interest ${inr(p.to_interest, 2)} ` : ""}${p.to_principal ? `→ principal ${inr(p.to_principal, 2)} ` : ""}· left: ${inr(p.principal_after)} + interest ${p.interest_due_after < -0.005 ? "−" + inr(-p.interest_due_after, 2) + " adv." : inr(p.interest_due_after, 2)}${p.note ? ` · ${esc(p.note)}` : ""}</div></div>`));
   openSheet(`<h2>${esc(l.borrower)}${lock(l)} ${closed ? `<span class="badge grey">Closed</span>` : `<span class="badge green">Open</span>`}</h2>
-    <div class="hint"><b>${esc(ownerOf(l))}'s money</b> · ${l.middleman ? `via <b>${esc(l.middleman)}</b> · ` : ""}${pct(l.rate)} per ${l.rate_unit} (${pct(l.yearly_rate)} a year) · lent ${d8(l.start_date)}</div>
+    <div class="hint"><b>${esc(moneyOf(l))}</b> · ${l.middleman ? `via <b>${esc(l.middleman)}</b> · ` : ""}${pct(l.rate)} per ${l.rate_unit} (${pct(l.yearly_rate)} a year) · lent ${d8(l.start_date)}</div>
     ${metaLine(l)}
     <div class="sum2">
       <div><small>Total to collect</small><b>${inr(l.total_due, 2)}</b></div><div><small>Interest due now</small><b class="due">${l.interest_due < 0 ? "−" + inr(-l.interest_due, 2) + " adv." : inr(l.interest_due, 2)}</b></div>
@@ -605,7 +741,7 @@ function renderInvestments() {
     ["Maturing in 30 days", inr(soon.reduce((a, i) => a + (i.maturity_value || 0), 0)), `${soon.length} investment(s)`, "--c2"],
   ]) : "") + `
     <div class="seg" id="iStatus">${[["active", "Active"], ["matured", "Matured"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => `<button data-v="${v}" class="${S.fi.status === v ? "on" : ""}">${l}</button>`).join("")}</div>
-    <div class="bar"><input type="search" id="iq" placeholder="Search name, bank, holder…" value="${esc(S.fi.q)}">
+    <div class="bar"><input type="search" id="iq" placeholder="Search investments" aria-label="Search name, bank or holder" title="Search name, bank or holder" value="${esc(S.fi.q)}">
       <button class="btn" id="iFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
     <div class="totals"><span>${rows.length} shown · ${INV_SORTS[S.fi.sort][0].toLowerCase()}</span><span>value <b>${inr(rows.reduce((a, i) => a + i.value_today, 0))}</b></span></div>
     ${all.length ? `<details class="card charts" ${chartsOpen("I") ? "open" : ""} id="iCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody cgrid">
@@ -635,7 +771,7 @@ function invCard(i) {
     : i.days_left != null ? `<span class="badge ${i.days_left <= 30 ? "red" : i.days_left <= 90 ? "amber" : "green"}">${i.days_left} days left</span>` : `<span class="badge blue">Open-ended</span>`;
   return `<button class="item" data-id="${esc(i.id)}"><i class="av" style="--a:${avColor(i.institution || i.name)}">${esc(initials(i.institution || i.name))}</i><div class="ib">
     <div class="row"><span class="t">${esc(i.name)}${lock(i)}</span><span class="big">${inr(i.value_today)}</span></div>
-    <div class="row sub"><span>${esc([i.institution, i.holder].filter(Boolean).join(" · ") || i.kind)} · ${esc(ownerOf(i))}'s${waiting(i)}</span><span>value today</span></div>
+    <div class="row sub"><span>${esc([i.institution, i.holder].filter(Boolean).join(" · ") || i.kind)} · ${esc(ownerOf(i) === "Me" ? "mine" : ownerOf(i) + "'s")}${waiting(i)}</span><span>value today</span></div>
     <div class="mini"><span>Invested <b>${inr(i.principal)}</b></span><span>${pct(i.rate)} ${i.payout === "payout" ? "paid out" : i.compounding}</span>
       <span style="color:var(--good)">+${inr(i.interest_earned)}</span>${i.maturity_value != null ? `<span>At maturity <b>${inr(i.maturity_value)}</b></span>` : ""}${badge}</div></div></button>`;
 }
@@ -663,8 +799,8 @@ function invSheet(i = null, prefill = {}) {
     ${field("Type", sel("kind", MM.INV_KINDS, v.kind))}${field("Name", inp("name", v.name, 'placeholder="SBI 1-year FD"'))}
     ${field("Bank", inp("institution", v.institution, 'list="dlI"'))}${field("Holder", inp("holder", v.holder, 'list="dlH" placeholder="Self, spouse…"'))}
     ${field("Amount (₹)", inp("principal", v.principal, 'required inputmode="decimal"'))}${field("Rate (% a year)", inp("rate", v.rate, 'required inputmode="decimal"'))}
-    ${field("Compounding", sel("compounding", [["quarterly", "Quarterly (bank FDs)"], ["monthly", "Monthly"], ["half-yearly", "Half-yearly"], ["yearly", "Yearly"], ["simple", "Simple"]], v.compounding))}
-    ${field("Interest", sel("payout", [["cumulative", "Added to deposit"], ["payout", "Paid out to me"]], v.payout))}
+    ${field("Compounding", sel("compounding", [["quarterly", "Quarterly"], ["monthly", "Monthly"], ["half-yearly", "Half-yearly"], ["yearly", "Yearly"], ["simple", "Simple"]], v.compounding))}
+    ${field("Interest", sel("payout", [["cumulative", "Reinvested"], ["payout", "Paid out to me"]], v.payout))}
     ${field("Start date", inp("start_date", v.start_date, 'type="date" required'))}${field("Maturity date", inp("maturity_date", v.maturity_date, 'type="date"'))}
     ${ownerFields(v, all)}
     ${field("Tags", inp("tags", v.tags, 'placeholder="tax saver, emergency"'), "full")}
@@ -728,9 +864,9 @@ function renderFamily() {
   if (!familyOn()) {
     $("view").innerHTML = `<div class="card"><b>Share Investments &amp; Lending with family</b>
       <p class="hint">Uses the same family Google Sheet as the laptops. Your phone keeps its own copy, works offline and syncs when online.</p>
-      <ol class="steps"><li>On your laptop, open Money Manager → 👪 Family → <b>📱 Link a phone</b>. It shows your own Web app URL and access code (the phone uses the same code as your laptop). No laptop? Ask a family member to <b>Create access code</b> for you.</li>
+      <ol class="steps"><li>On your laptop, open Money Manager → 👪 Family → <b>📱 Link a phone</b>. It shows your own Web app URL and access code (the phone uses the same code as your laptop). No laptop? Ask the family manager to <b>Create access code</b> for you.</li>
         <li>Send yourself the <b>Web app URL</b> and the <b>code</b> privately (e.g. WhatsApp "Message yourself").</li><li>Paste both below and tap Connect.</li></ol>
-      <form id="cf"><div class="fields">${field("Web app URL", inp("url", c.family_url || "", 'required placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"'), "full")}
+      <form id="cf"><div class="fields">${field("Web app URL", inp("url", c.family_url || "", 'required placeholder="https://script.google.com/…" autocomplete="off"'), "full")}
         ${field("Your access code", inp("token", "", 'required type="password" autocomplete="off" placeholder="64 letters and numbers"'), "full")}</div>
         <div class="err" id="cerr"></div><div class="acts"><button class="btn primary grow" type="submit">Connect</button></div></form></div>
       <p class="hint" style="margin:0 6px">Not sharing yet? The app works on its own too: everything stays on this phone.</p>`;
@@ -738,7 +874,7 @@ function renderFamily() {
       try { await connect(fd.url, fd.token); } catch (ex) { $("cerr").textContent = ex.message; } };
     return;
   }
-  const pend = S.store.pendingCount();
+  const pend = S.store.pendingCount(), mgr = members().find(m => m.role === "admin" && m.active), iManage = !!mgr && mgr.id === c.family_member_id;
   $("view").innerHTML = `<div class="card"><div class="row"><b>Connected as ${esc(c.my_name)}</b><span class="badge ${S.error ? "red" : "green"}">${S.error ? "problem" : "ok"}</span></div>
       <div class="sum2"><div><small>Last synced</small><b>${c.family_last_sync ? esc(new Date(c.family_last_sync).toLocaleString("en-IN", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"})) : "never"}</b></div>
         <div><small>Waiting to upload</small><b>${pend}</b></div></div>
@@ -746,11 +882,11 @@ function renderFamily() {
       <div class="acts" style="margin-top:0"><button class="btn primary grow" id="fs">Sync now</button><button class="btn grow" id="fa">Recent activity</button></div></div>
     ${S.conflicts.length ? `<div class="card" style="border-color:var(--c4)"><b>Changes that were not saved</b><ul class="hint">${S.conflicts.slice(0, 8).map(x => `<li>${esc(x)}</li>`).join("")}</ul>
       <button class="btn sm" id="fc">Dismiss</button></div>` : ""}
-    <div class="card"><b>Members</b> <span class="sub">(all are admins)</span>
-      ${members().map(m => `<div class="row" style="padding:9px 0;border-bottom:1px solid var(--line)"><span>${esc(m.name)} ${m.name === c.my_name ? `<span class="badge blue">you</span>` : ""}
-        ${m.active ? "" : `<span class="badge grey">disabled</span>`}</span><span>${m.name !== c.my_name ? `<button class="btn sm" data-mset="${esc(m.id)}" data-on="${m.active ? 0 : 1}">${m.active ? "Disable" : "Enable"}</button>` : ""}
-        <button class="btn sm" data-mreset="${esc(m.id)}" data-name="${esc(m.name)}">New code</button></span></div>`).join("")}
-      <form id="af" class="bar" style="margin-top:12px"><input name="name" placeholder="New member's name" required autocomplete="off"><button class="btn" type="submit">Add</button></form></div>
+    <div class="card"><b>Members</b> <span class="sub">${iManage ? "(you manage members)" : mgr ? `(${esc(mgr.name)} manages members)` : "(nobody manages members yet)"}</span>
+      ${members().map(m => `<div class="row" style="padding:9px 0;border-bottom:1px solid var(--line);gap:8px"><span style="min-width:0">${esc(m.name)} ${m.id === c.family_member_id ? `<span class="badge blue">you</span>` : ""}
+        ${m.role === "admin" ? `<span class="badge">manager</span>` : ""}${m.active ? "" : `<span class="badge grey">disabled</span>`}</span>${iManage ? `<span style="display:flex;gap:6px;flex:none;white-space:nowrap">${m.id !== c.family_member_id ? `<button class="btn sm" data-mset="${esc(m.id)}" data-on="${m.active ? 0 : 1}">${m.active ? "Disable" : "Enable"}</button>` : ""}
+        <button class="btn sm" data-mreset="${esc(m.id)}" data-name="${esc(m.name)}">New code</button></span>` : ""}</div>`).join("")}
+      ${iManage ? `<form id="af" class="bar" style="margin-top:12px"><input name="name" placeholder="New member's name" required autocomplete="off"><button class="btn" type="submit">Add</button></form>` : ""}</div>
     <button class="btn danger" id="fd" style="width:100%">Disconnect this phone</button>`;
   $("fs").onclick = async () => { await syncNow(); render(); toast(S.error ? "⚠ " + S.error : "Synced"); };
   $("fa").onclick = () => historySheet("", "Recent family activity");
@@ -758,7 +894,7 @@ function renderFamily() {
   $("fd").onclick = async () => { const p = S.store.pendingCount();
     if (!confirm(`Stop sharing on this phone?${p ? ` ${p} change(s) have not uploaded yet and will stay only on this phone.` : ""} Your local copy stays.`)) return;
     Object.assign(S.store.cfg, {family_url: "", family_token: "", family_cursor: 0}); await S.store.save(); S.error = ""; render(); };
-  $("af").onsubmit = async e => { e.preventDefault(); const name = new FormData(e.target).get("name").trim(); if (!name) return;
+  if ($("af")) $("af").onsubmit = async e => { e.preventDefault(); const name = new FormData(e.target).get("name").trim(); if (!name) return;
     try { const r = await familyCall("member_add", {name}); showCode(r.member.name, r.token); } catch (ex) { alert(ex.message); } };
   document.querySelectorAll("[data-mset]").forEach(b => b.onclick = async () => { const on = b.dataset.on === "1";
     if (!on && !confirm("Disable this member? Their code stops working immediately.")) return;
@@ -810,7 +946,7 @@ function renderMore() {
       ? `<p class="hint">Linked to your own "My expenses" sheet · ${Object.keys(S.ex.tx).length} transactions. Settings below apply on all your devices.</p>
         <form id="xsf"><div class="fields">${field("Bank alert senders (comma separated)", inp("senders", (xs.senders || []).join(", ")), "full")}
           ${field("Family names (payments to them = family transfers)", inp("family", (xs.family_keywords || []).join(", "), 'placeholder="e.g. surname"'), "full")}
-          ${field("“Large payment” above (₹)", inp("thr", xs.large_threshold, 'inputmode="numeric"'))}</div>
+          ${field("“Large payment” above (₹)", inp("thr", xs.large_threshold, 'inputmode="numeric"'), "full")}</div>
           <div class="err" id="xsErr"></div><div class="acts"><button class="btn primary">Save</button><button type="button" class="btn danger" id="xUnlink">Unlink this phone</button></div></form>`
       : `<p class="hint">Not linked. Open the Expenses tab to link your private "My expenses" sheet.</p>`}</div>
     ${familyOn() ? "" : `<div class="card"><b>Your name</b><p class="hint">Shown as "who added" on entries. When you connect to the family sheet, your member name is used.</p>
@@ -866,7 +1002,7 @@ async function shareFile(name, text, type) {
 }
 function shareCsv(name, headers, rows) {
   const q = v => { let s = String(v ?? "");
-    if (typeof v === "string" && /^[=+@\t\r]|^-[^\d.]/.test(s)) s = "'" + s;  // text that Excel/Sheets would run as a formula
+    if (typeof v === "string" && (/^[=+@\t\r]/.test(s) || (s[0] === "-" && !/^-\d+(\.\d+)?$/.test(s)))) s = "'" + s;  // text that Excel/Sheets would run as a formula (also "-1+…")
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   return shareFile(name, "﻿" + [headers, ...rows].map(r => r.map(q).join(",")).join("\r\n"), "text/csv");
 }
