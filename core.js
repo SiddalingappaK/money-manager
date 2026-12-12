@@ -418,8 +418,9 @@ function categorize(tx, overrides = {}, familyKeywords = []) {
 const EXP_DEFAULTS = {senders: ["alerts@hdfcbank.bank.in", "alerts@hdfcbank.net", "alerts@yes.bank.in"], since_days: 365, family_keywords: [], large_threshold: 10000};
 
 // 2: transactions carry received_at and stated_bal; 3: and the email's Message-ID (to show it again).
-// An app that stored fewer fields downloads them all again, once.
-const TX_FIELDS = 3;
+// 4: everything once more, to pick up any change an older script version skipped.
+// An app with a lower number downloads them all again, once.
+const TX_FIELDS = 4;
 const MSG_ID = /^<[^<>"\s\\]{1,250}>$/;
 /** Link that opens one email in Gmail (search by its Message-ID), or "". */
 const gmailLink = mid => MSG_ID.test(String(mid || "")) ? "https://mail.google.com/mail/u/0/#search/" + encodeURIComponent("rfc822msgid:" + String(mid).slice(1, -1)) : "";
@@ -729,16 +730,9 @@ class ExpenseStore {
   backup() { return {app: "money-manager-expenses", version: 1, exported_at: nowUtc(), tx: Object.values(this.tx), edits: Object.values(this.edits).map(e => ({kind: e.kind, key: e.key, value: e.value}))}; }
 }
 
-/** Phone ↔ my Gmail script: read new bank emails, upload my choices, download everything new. */
+/** Phone ↔ my Gmail script: upload my choices, read new bank emails (maxScans 0: skip that), download everything new. */
 async function expSync(store, call, onProgress = () => {}, maxScans = 40) {
-  const report = {read: 0, added: 0, pushed: 0, pulled: 0, more: false, busy: false};
-  for (let i = 0; i < maxScans; i++) {
-    const r = await call("scan", {budget_ms: 20000});
-    report.read += r.processed || 0; report.added += r.added || 0; report.more = !!r.more;
-    onProgress(r);
-    if (r.busy) { report.busy = true; break; }  // Gmail asked to slow down: the rest is read on a later sync
-    if (!r.more) break;
-  }
+  const report = {read: 0, added: 0, pushed: 0, pulled: 0, changes: 0, more: false, busy: false, refused: []};
   const edits = store.pendingEdits();
   for (let i = 0; i < edits.length; i += 500) {
     const chunk = edits.slice(i, i + 500), res = await call("push", {edits: chunk});
@@ -746,14 +740,31 @@ async function expSync(store, call, onProgress = () => {}, maxScans = 40) {
       const e = store.edits[r.kind + "|" + r.key];
       const sent = chunk.find(c => c.kind === r.kind && c.key === r.key);
       if (e && r.status === "ok" && sent && e.value === sent.value) { e.dirty = 0; e.rev = r.rev; report.pushed++; }
+      else if (e && r.status === "error" && sent && e.value === sent.value) {
+        // Refused: undo it here and download everything again, so this phone shows what every other device shows.
+        delete store.edits[r.kind + "|" + r.key]; store.cfg.tx_fields = 0; report.refused.push(r.kind);
+      }
     }
     await store.save();
   }
+  let scanError = null;
+  try {
+    for (let i = 0; i < maxScans; i++) {
+      const r = await call("scan", {budget_ms: 20000});
+      report.read += r.processed || 0; report.added += r.added || 0; report.more = !!r.more;
+      onProgress(r);
+      if (r.busy) { report.busy = true; break; }  // Gmail asked to slow down: the rest is read on a later sync
+      if (!r.more) break;
+    }
+  } catch (e) { scanError = e; }  // trouble reading Gmail must not hold back the other device's changes
   const res = await call("pull", {since: (store.cfg.tx_fields || 0) < TX_FIELDS ? 0 : Number(store.cfg.exp_cursor || 0)});
   report.pulled = store.applyPull(res);
+  report.changes = report.pulled + (res.edits || []).length + (res.skipped || []).length + report.pushed + report.refused.length;
   store.cfg.tx_fields = TX_FIELDS;
   store.cfg.exp_last_sync = new Date().toISOString();
+  if (maxScans && !scanError) store.cfg.exp_last_scan = store.cfg.exp_last_sync;
   await store.save();
+  if (scanError) throw scanError;
   return report;
 }
 

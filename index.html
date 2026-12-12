@@ -211,7 +211,7 @@
   .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .badge.green { background: color-mix(in srgb, var(--good) 15%, transparent); color: var(--good); }
   .badge.red { background: color-mix(in srgb, var(--critical) 15%, transparent); color: var(--critical); }
-  .badge.amber { background: color-mix(in srgb, var(--warn) 17%, transparent); color: var(--warn); }
+  .badge.amber { background: color-mix(in srgb, var(--warn) 17%, transparent); color: color-mix(in oklab, var(--warn) 72%, var(--ink)); }
   .badge.grey { background: var(--chip); color: var(--muted); }
   .badge.blue { background: var(--accent-soft); color: var(--accent-ink); }
   .tag { display: inline-block; border-radius: 999px; padding: 4px 12px; font-size: 12.5px; font-weight: 550; border: 1px solid var(--line); background: var(--chip); color: var(--ink-2); margin: 0 6px 6px 0; cursor: pointer; }
@@ -227,6 +227,7 @@
   .ctitle { font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin: 16px 0 8px; }
   .empty { text-align: center; color: var(--muted); padding: 40px 16px; background: var(--surface); border: 1px dashed var(--line-2); border-radius: var(--r); }
   .empty b { display: block; color: var(--ink); font-size: 17px; margin-bottom: 6px; }
+  .empty b:not(:first-child) { display: inline; font-size: inherit; margin: 0; }
   svg text { fill: var(--muted); font-size: 11px; font-family: inherit; }
   svg .bc { transition: opacity .15s; } svg .bc:hover { opacity: .75; }
   .dleg div { display: flex; align-items: center; gap: 9px; font-size: 13px; padding: 4px 0; }
@@ -247,13 +248,13 @@
   /* minmax(0,…) lets each column shrink below its content's natural width, so wide controls can't push out */
   .fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 12px; }
   .fields > * { min-width: 0; }
-  /* iPhone draws date fields wider than their box, centres the text, and shrinks them when empty:
+  /* iPhone draws date and time fields wider than their box, centres the text, and shrinks them when empty:
      make them behave like the text fields beside them */
-  input[type=date] { -webkit-appearance: none; appearance: none; display: block; min-width: 0; max-width: 100%; text-align: left; line-height: 1.25; }
-  input[type=date]::-webkit-date-and-time-value { text-align: left; margin: 0; min-height: 1.25em; }  /* keeps an empty date as tall as a filled one */
-  input[type=date]::-webkit-datetime-edit { padding: 0; }
+  input:is([type=date], [type=time]) { -webkit-appearance: none; appearance: none; display: block; min-width: 0; max-width: 100%; text-align: left; line-height: 1.25; }
+  input:is([type=date], [type=time])::-webkit-date-and-time-value { text-align: left; margin: 0; min-height: 1.25em; }  /* keeps an empty date as tall as a filled one */
+  input:is([type=date], [type=time])::-webkit-datetime-edit { padding: 0; }
   .fields .full { grid-column: 1 / -1; }
-  @media (max-width: 340px) { .fields { grid-template-columns: minmax(0, 1fr); } }  /* smallest phones: one field per row, nothing cut off */
+  @media (max-width: 340px) { .fields { grid-template-columns: minmax(0, 1fr); } html header.top h1 { font-size: 23px; } }  /* smallest phones: one field per row, nothing cut off */
   .fields label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
   .fields label:not(.check):not(.full) { justify-content: flex-end; }  /* side-by-side boxes line up even when one label wraps */
   .fields input:not([type=checkbox]):not([type=radio]), .fields select, .fields textarea { width: 100%; border: 1px solid var(--line-2); background: var(--surface-2); border-radius: var(--r-sm); padding: 12px 12px; font-size: 16px; font-weight: 450; line-height: 1.25; transition: border-color .15s, box-shadow .15s; }
@@ -291,6 +292,24 @@
   .sum2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin: 8px 0 14px; }
   .sum2 div { background: var(--surface-2); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; }
   .sum2 small { display: block; color: var(--muted); font-size: 11.5px; font-weight: 600; } .sum2 b { font-variant-numeric: tabular-nums; font-size: 16px; }
+  /* one payment / one account: the figure on top, plain facts under it, then one boxed section per thing you can change */
+  .txtop { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; margin: -4px 0 8px; }
+  .txtop b { font-size: 28px; font-weight: 750; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+  .txtop span { font-size: 13px; color: var(--muted); }
+  .facts { margin: 0 0 4px; }
+  .facts > div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .facts > div > span { color: var(--muted); flex: none; }
+  .facts > div > b { font-weight: 600; text-align: right; min-width: 0; overflow-wrap: anywhere; }
+  .sect { margin-top: 18px; }
+  .sect > h3 { margin: 0 0 8px; font-size: 14.5px; font-weight: 700; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .sect > h3 b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .sect .hint { margin: 7px 0 0; } .sect .hint:empty { display: none; }
+  .sect .fields + .fields { margin-top: 12px; }
+  .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-top: 10px; }
+  .pair .btn { width: 100%; text-align: center; padding: 10px 8px; font-size: 13.5px; }
+  .lrow { display: flex; align-items: center; gap: 10px; } .lrow > span { flex: 1; min-width: 0; }
+  .sheet .foot { display: grid; grid-template-columns: auto 1fr; gap: 8px; margin-top: 20px; }
+  .sheet .foot .btn { min-height: 46px; } .sheet .foot .btn:only-child { grid-column: 1 / -1; }
   .ledger { border-top: 1px solid var(--line); }
   .ledger .e { padding: 11px 2px; border-bottom: 1px solid var(--line); }
   .ledger .e .row b { font-variant-numeric: tabular-nums; }
@@ -375,7 +394,7 @@
   .crow .v { font-weight: 700; white-space: nowrap; text-align: right; }
   .crow .v .sub { display: inline-block; min-width: 34px; font-weight: 550; }
   .shake { animation: shake .3s; } @keyframes shake { 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
-  .cgrid { display: grid; grid-template-columns: 1fr; gap: 0 28px; }
+  .cgrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 28px; }
 
   /* ------------------------------------------------------------ laptop / tablet: side menu, centred content */
   @media (min-width: 960px) {
