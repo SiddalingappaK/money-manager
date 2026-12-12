@@ -404,6 +404,7 @@ const RULES = [
 const matchRules = text => { for (const [c, rx] of RULES) if (rx.test(text)) return c; return null; };
 function categorize(tx, overrides = {}, familyKeywords = []) {
   const payee = tx.payee || "", key = payee.toLowerCase();
+  if (tx.direction === "balance") return "Other";  // a balance alert, not a payment
   if (overrides && Object.prototype.hasOwnProperty.call(overrides, key)) return overrides[key];
   if (tx.direction === "credit") return "Income";
   if (familyKeywords.some(k => k && key.includes(String(k).toLowerCase()))) return "Family transfers";
@@ -416,7 +417,12 @@ function categorize(tx, overrides = {}, familyKeywords = []) {
 }
 const EXP_DEFAULTS = {senders: ["alerts@hdfcbank.bank.in", "alerts@hdfcbank.net", "alerts@yes.bank.in"], since_days: 365, family_keywords: [], large_threshold: 10000};
 
-const TX_FIELDS = 2;  // 2: transactions carry received_at and stated_bal; an app that stored fewer fields downloads them all again, once
+// 2: transactions carry received_at and stated_bal; 3: and the email's Message-ID (to show it again).
+// An app that stored fewer fields downloads them all again, once.
+const TX_FIELDS = 3;
+const MSG_ID = /^<[^<>"\s\\]{1,250}>$/;
+/** Link that opens one email in Gmail (search by its Message-ID), or "". */
+const gmailLink = mid => MSG_ID.test(String(mid || "")) ? "https://mail.google.com/mail/u/0/#search/" + encodeURIComponent("rfc822msgid:" + String(mid).slice(1, -1)) : "";
 
 // Accounts and their virtual balance: a port of account_book() in tracker_core.py (tests/exp_test.html compares both).
 // An account = bank + kind + last digits in the alert. A balance update {amount} at a moment: every payment after it
@@ -425,7 +431,34 @@ const TX_FIELDS = 2;  // 2: transactions carry received_at and stated_bal; an ap
 // is the one expected · est (yellow) the email states none · fix (red) corrected by the email, or by an update made
 // just before this payment · "" no balance known yet.
 const ACCT_KINDS = ["acct_alias", "acct_link", "acct_balance"];
-const EXP_KINDS = ["ignore_tx", "ignore_payee", "payee_cat", "setting", ...ACCT_KINDS];
+const EXP_KINDS = ["ignore_tx", "ignore_payee", "payee_cat", "setting", ...ACCT_KINDS, "manual_tx"];
+// A payment added by hand (e.g. its bank email never came): kind "manual_tx", key "m" + 12 hex digits, value one
+// canonical JSON ("" = deleted). Same checks and stored form as clean_manual in tracker_core.py and cleanManual_ in the script.
+const MANUAL_KEY = /^m[0-9a-f]{12}$/;
+function cleanManual(key, value) {
+  if (!MANUAL_KEY.test(String(key || ""))) return null;
+  value = value === null || value === undefined ? "" : String(value);
+  if (value === "") return "";
+  let d; try { d = JSON.parse(value); } catch (e) { return null; }
+  if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+  const day = String(d.date || ""), at = String(d.received_at || "");
+  let a = d.amount;
+  if (typeof a === "string") { if (!/^\s*\d+(\.\d+)?\s*$/.test(a)) return null; a = Number(a); }
+  else if (typeof a !== "number") return null;
+  const txt = v => String(v ?? "").replace(/[\x00-\x1f\x7f\u2028\u2029]/g, " ").replace(/\s+/g, " ").trim();
+  const payee = txt(d.payee) || "Added by hand", inst = txt(d.instrument), m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(day);
+  if (!m || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > new Date(Date.UTC(+m[1], +m[2], 0)).getUTCDate()) return null;
+  if ((at && !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(at)) || (d.direction !== "debit" && d.direction !== "credit") ||
+      !(a > 0 && a < 1e11) || payee.length > 60 || inst.length > 60) return null;
+  return JSON.stringify({date: day, received_at: at, amount: (Math.floor(a * 100 + 0.5) / 100).toFixed(2), direction: d.direction, payee, instrument: inst});
+}
+function manualTx(key, value) {
+  const v = cleanManual(key, value);
+  if (!v) return null;
+  const d = JSON.parse(v);
+  return {id: key, date: d.date, amount: Number(d.amount), direction: d.direction, payee: d.payee, vpa: "", instrument: d.instrument,
+    parser: "manual", subject: "Added by hand", received_at: d.received_at, stated_bal: "", message_id: ""};
+}
 // What a downloaded transaction must look like (same rules as apply_pull in expense_link.py).
 const TX_ID = /^[\w:.\-]{1,100}$/, DAY = /^\d{4}-\d\d-\d\d$/, RECEIVED = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);  // would change the lists themselves, not add an entry
@@ -494,7 +527,8 @@ function accountBook(txs, choices) {
       else { const d = p - cur; hist.push({at, amount: p / 100, mark: d ? "fix" : "ok", diff: d ? d / 100 : null}); if (d) pending = d; }
       cur = p;
     };
-    for (const [st, id, t] of rows) {
+    for (let n = 0; n < rows.length; n++) {
+      const [st, id, t] = rows[n];
       while (i < upd.length && upd[i][0] < st) takeUpdate(upd[i++]);
       if (cur !== null) cur += (t.direction === "credit" ? 1 : -1) * paise(t.amount);
       const s = String(t.stated_bal || ""), info = {acct: aid, bal: null, mark: "", diff: null, by: ""};
@@ -505,17 +539,27 @@ function accountBook(txs, choices) {
         cur = sp;
       } else if (cur !== null) info.mark = "est";
       if (pending !== null) { Object.assign(info, {mark: "fix", diff: pending / 100, by: "you"}); pending = null; }
+      // A balance set "after this payment" carries this payment's time: it applies right here (after the last payment
+      // of that same moment), so this row shows that figure and later ones work from it.
+      if (n + 1 === rows.length || rows[n + 1][0] !== st) {
+        while (i < upd.length && upd[i][0] === st) {
+          takeUpdate(upd[i++]);
+          info.by = "you";
+          if (pending !== null) { Object.assign(info, {mark: "fix", diff: pending / 100, by: "you"}); pending = null; }
+          else if (info.mark === "" || info.mark === "est") info.mark = "ok";
+        }
+      }
       if (cur !== null) info.bal = cur / 100;
       out[id] = info;
     }
     while (i < upd.length) takeUpdate(upd[i++]);
     const members = Object.keys(labels).filter(a => a !== aid && eff(a) === aid).sort(cmp);
     accounts.push({id: aid, name: alias[aid] || label(aid), alias: alias[aid] || "", label: label(aid), kind: kindOf(aid), part_of: "",
-      members: members.map(m => ({id: m, name: alias[m] || label(m)})), count: rows.length, balance: cur === null ? null : cur / 100, updates: hist.reverse()});
+      members: members.map(m => ({id: m, name: alias[m] || label(m)})), count: rows.filter(r => r[2].direction !== "balance").length, balance: cur === null ? null : cur / 100, updates: hist.reverse()});
   }
   for (const a of Object.keys(labels)) if (eff(a) !== a)
     accounts.push({id: a, name: alias[a] || label(a), alias: alias[a] || "", label: label(a), kind: kindOf(a), part_of: eff(a), members: [],
-      count: txs.filter(t => accountOf(t.instrument) === a).length, balance: null, updates: []});
+      count: txs.filter(t => accountOf(t.instrument) === a && t.direction !== "balance").length, balance: null, updates: []});
   accounts.sort((x, y) => (x.part_of ? 1 : 0) - (y.part_of ? 1 : 0) || cmp(x.name.toLowerCase(), y.name.toLowerCase()) || cmp(x.id, y.id));
   return {tx: out, accounts};
 }
@@ -550,30 +594,66 @@ class ExpenseStore {
   acctChoices() {
     return Object.values(this.edits).filter(e => ACCT_KINDS.includes(e.kind) && cleanAcct(e.kind, e.key, e.value) !== null).map(e => [e.kind, e.key, e.value]);
   }
+  /** Every transaction: the ones read from bank emails plus the ones added by hand. */
+  allTx() {
+    const out = Object.values(this.tx);
+    for (const e of Object.values(this.edits)) if (e.kind === "manual_tx" && !this.tx[e.key]) { const t = manualTx(e.key, e.value); if (t) out.push(t); }
+    return out;
+  }
+  _tx(id) { return this.allTx().find(t => t.id === id) || null; }
   /** Accounts with their expected balances, and each transaction's account, balance and colour mark. */
-  book() { return accountBook(Object.values(this.tx), this.acctChoices()); }
+  book() { return accountBook(this.allTx(), this.acctChoices()); }
   accounts() { return this.book().accounts; }
   /** Transactions between two dates with category, "counted", account and expected balance worked out, newest first. */
   list(from = "0000-00-00", to = "9999-99-99") {
     const ov = this.overrides(), fam = this.settings().family_keywords || [], b = this.book();
     const names = Object.fromEntries(b.accounts.map(a => [a.id, a.name]));
     const none = {acct: "", bal: null, mark: "", diff: null, by: ""};
-    return Object.values(this.tx).filter(t => t.date >= from && t.date <= to)
+    return this.allTx().filter(t => t.date >= from && t.date <= to)
       .map(t => { const i = b.tx[t.id] || none;
-        return Object.assign({}, t, {category: categorize(t, ov, fam), ignored: this.isIgnored(t), account: i.acct, account_name: names[i.acct] || "",
+        return Object.assign({}, t, {category: t.direction === "balance" ? "Other" : categorize(t, ov, fam), ignored: this.isIgnored(t), account: i.acct, account_name: names[i.acct] || "",
           bal: i.bal, mark: i.mark, diff: i.diff, by: i.by}); })
-      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 :
-        (a.received_at || "") < (b.received_at || "") ? 1 : (a.received_at || "") > (b.received_at || "") ? -1 : b.amount - a.amount));
+      .sort((a, b) => { const x = txStamp(a), y = txStamp(b);  // no time = end of that day, as the balances count it
+        return a.date < b.date ? 1 : a.date > b.date ? -1 : x < y ? 1 : x > y ? -1 : b.amount - a.amount; });
   }
-  firstDate() { let m = null; for (const t of Object.values(this.tx)) if (!m || t.date < m) m = t.date; return m; }
+  firstDate() { let m = null; for (const t of this.allTx()) if (!m || t.date < m) m = t.date; return m; }
   _edit(kind, key, value) { this.edits[kind + "|" + key] = {kind, key, value: String(value), rev: (this.edits[kind + "|" + key] || {}).rev || 0, dirty: 1}; }
+  /** Add (no id) or change a payment by hand: {amount, direction, payee, account, date "YYYY-MM-DD", time "HH:MM"}. Returns its id. */
+  saveManual(f, id = "") {
+    if (id && (!MANUAL_KEY.test(id) || this.tx[id])) throw new ValidationError("Only payments added by hand can be changed");
+    if (!id) { const b = new Uint8Array(6); crypto.getRandomValues(b); id = "m" + Array.from(b, x => x.toString(16).padStart(2, "0")).join(""); }
+    const acct = f.account ? this._account(f.account) : null;
+    const amount = Number(String(f.amount ?? "").replace(/,/g, "").trim());
+    let at = "";
+    if (f.time) {
+      const d = new Date(`${f.date}T${f.time}:00`);
+      if (isNaN(d.getTime())) throw new ValidationError("Enter a valid date and time");
+      at = utcStamp(d);
+    }
+    const v = cleanManual(id, JSON.stringify({date: String(f.date || ""), received_at: at, amount: isFinite(amount) ? amount : -1,
+      direction: f.direction === "credit" ? "credit" : "debit", payee: String(f.payee || ""), instrument: acct ? acct.label : ""}));
+    if (!v) throw new ValidationError("Check the amount (more than 0), the date and the name (up to 60 letters)");
+    this._edit("manual_tx", id, v);
+    return id;
+  }
+  deleteManual(id) {
+    const e = this.edits["manual_tx|" + id];
+    if (!e || !e.value) throw new ValidationError("Payment not found");
+    this._edit("manual_tx", id, "");
+  }
+  /** "The balance right after this payment was …": an update at this payment's own time, on its account. */
+  setBalanceAfter(id, amount) {
+    const t = this._tx(id), info = t ? this.book().tx[id] : null;
+    if (!info || !info.acct) throw new ValidationError("This payment has no account, so it has no balance");
+    return this.addBalance(info.acct, amount, txStamp(t));
+  }
   setIgnored(id, ignored, wholePayee = false) {
-    const t = this.tx[id]; if (!t) throw new ValidationError("Transaction not found");
+    const t = this._tx(id); if (!t) throw new ValidationError("Transaction not found");
     if (wholePayee) {
       const key = (t.payee || "").toLowerCase();
       this._edit("ignore_payee", key, ignored ? "1" : "0");
       // one-off choices for this payee give way to the new "all payments" choice
-      for (const x of Object.values(this.tx)) if ((x.payee || "").toLowerCase() === key && this.edits["ignore_tx|" + x.id] && this.edits["ignore_tx|" + x.id].value !== "") this._edit("ignore_tx", x.id, "");
+      for (const x of this.allTx()) if ((x.payee || "").toLowerCase() === key && this.edits["ignore_tx|" + x.id] && this.edits["ignore_tx|" + x.id].value !== "") this._edit("ignore_tx", x.id, "");
     } else this._edit("ignore_tx", id, ignored ? "1" : "0");
   }
   setPayeeCategory(payee, category) {
@@ -615,20 +695,24 @@ class ExpenseStore {
     // Only well-formed rows are kept: a malformed one (wrong types, odd ids) must never break the screens or the stored lists.
     const text = (v, n = 300) => String(v ?? "").slice(0, n), safeKey = k => typeof k === "string" && !UNSAFE_KEYS.has(k);
     for (const t of Array.isArray(res.tx) ? res.tx : []) {
-      const amount = Number(t && t.amount);
-      if (!t || !TX_ID.test(String(t.id)) || UNSAFE_KEYS.has(String(t.id)) || !DAY.test(String(t.date)) || !(amount > 0 && amount < 1e11) ||
-          (t.direction !== "debit" && t.direction !== "credit")) continue;
-      const id = String(t.id), old = this.tx[id] || {}, got = String(t.received_at || "");
+      const amount = Number(t && t.amount), stated = String((t && t.stated_bal) || ""), okStated = /^\d{1,12}\.\d\d$/.test(stated);
+      // a balance alert: no payment, only the balance the bank states
+      const isBal = !!t && t.direction === "balance" && amount === 0 && okStated;
+      if (!t || !TX_ID.test(String(t.id)) || UNSAFE_KEYS.has(String(t.id)) || MANUAL_KEY.test(String(t.id)) || !DAY.test(String(t.date)) ||
+          !(isBal || (amount > 0 && amount < 1e11 && (t.direction === "debit" || t.direction === "credit")))) continue;
+      const id = String(t.id), old = this.tx[id] || {}, got = String(t.received_at || ""), mid = String(t.message_id || "");
       this.tx[id] = {id, date: String(t.date), amount, direction: t.direction, payee: text(t.payee),
         vpa: text(t.vpa), instrument: text(t.instrument), parser: text(t.parser, 40), subject: text(t.subject, 200),
         received_at: RECEIVED.test(got) ? got : old.received_at || "",
-        stated_bal: /^\d{1,12}\.\d\d$/.test(String(t.stated_bal || "")) ? String(t.stated_bal) : old.stated_bal || ""}; n++; }
+        stated_bal: okStated ? stated : old.stated_bal || "",
+        message_id: MSG_ID.test(mid) ? mid : old.message_id || ""}; n++; }
     for (const e of Array.isArray(res.edits) ? res.edits : []) {
       if (!e || !safeKey(e.kind) || !safeKey(e.key) || !EXP_KINDS.includes(e.kind)) continue;
       e.value = String(e.value ?? "");
       const k = e.kind + "|" + e.key, mine = this.edits[k];
       if (mine && mine.dirty) continue;  // a newer change made here is still waiting to upload
       if (ACCT_KINDS.includes(e.kind) && cleanAcct(e.kind, e.key, e.value) === null) continue;
+      if (e.kind === "manual_tx") { const v = cleanManual(e.key, e.value); if (v === null) continue; e.value = v; }
       this.edits[k] = {kind: e.kind, key: e.key, value: e.value, rev: e.rev, device: e.device, dirty: 0};
     }
     for (const s of Array.isArray(res.skipped) ? res.skipped : []) {  // message ids come from the emails themselves
@@ -675,5 +759,5 @@ async function expSync(store, call, onProgress = () => {}, maxScans = 40) {
 
 root.MM = {COMPOUNDING, PAY_KINDS, INV_KINDS, TABLES, ValidationError, FamilyError, fdValue, investmentView, loanLedger, dailyRate,
   Store, sync, makeClient, checkUrl, settings, labelOf, idbPersistence, todayIso, daysBetween, nowUtc, newId, num, tags,
-  EXP_CATEGORIES, NON_SPEND, categorize, ExpenseStore, expSync, accountBook, accountOf, cleanAcct};
+  EXP_CATEGORIES, NON_SPEND, categorize, ExpenseStore, expSync, accountBook, accountOf, cleanAcct, cleanManual, manualTx, gmailLink, txStamp};
 })(typeof window !== "undefined" ? window : globalThis);

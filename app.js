@@ -11,7 +11,7 @@ const d8 = s => s ? new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: 
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.4.1";
+const APP_VERSION = "1.5.0";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -241,10 +241,11 @@ const MARK_WORD = {ok: "matches the bank", est: "worked out", fix: "corrected"};
 const CSV_MARK = {ok: "matches the bank", est: "worked out (email states no balance)", fix: "corrected"};  // same words as the laptop's CSV
 const diffText = d => `${inr(Math.abs(d), 2)} ${d > 0 ? "more" : "less"} than expected`;
 function markText(t) {
+  if (t.mark === "ok" && t.by === "you") return "You set this balance, and it is the one expected.";
   if (t.mark === "ok") return "The bank's email states this balance, and it is the one expected.";
-  if (t.mark === "est") return "Worked out from the last known balance: this email states no balance.";
+  if (t.mark === "est") return t.parser === "manual" ? "Worked out from the last known balance (a payment you added)." : "Worked out from the last known balance: this email states no balance.";
   if (t.mark === "fix" && t.by === "email") return `The bank's email states this balance: ${diffText(t.diff)}. The app now uses the bank's figure.`;
-  if (t.mark === "fix") return `You updated the balance just before this payment: ${diffText(t.diff)}. Worked out from your update.`;
+  if (t.mark === "fix") return `Your balance update here: ${diffText(t.diff)}. Later payments are worked out from your figure.`;
   return "";
 }
 const markDot = t => t.mark ? `<i class="bm ${t.mark}" role="img" aria-label="${esc(MARK_WORD[t.mark])}"></i>` : "";
@@ -347,7 +348,8 @@ function renderExpenses() {
       <div class="cgrid"><div><div class="ctitle">By category · tap to list</div><div id="eCats"></div></div>
       <div><div class="ctitle">Top payees · tap to list</div><div id="ePay"></div></div></div></div></details>
     <div class="bar" id="eBar"><input type="search" id="eq" placeholder="Search payments" aria-label="Search payee, amount, account or category" title="Search payee, amount, account or category" value="${esc(S.fe.q)}">
-      <button class="btn" id="eFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
+      <button class="btn" id="eFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button>
+      <button class="btn primary" id="eAdd" aria-label="Add a payment by hand" title="Add a payment whose bank email never came">+ Add</button></div>
     <div class="totals"><span class="chips">${rows.length} shown${S.fe.kind ? chip("eClrK", exKindName(S.fe.kind)) : ""}${S.fe.cat ? chip("eClr", S.fe.cat) : ""}${
       S.fe.min ? chip("eClrM", `≥ ${inr(+S.fe.min)}`) : ""}${S.fe.q.trim() ? chip("eClrQ", `“${S.fe.q.trim()}”`) : ""}${nChips > 1 ? ` · <a href="#" id="eClrAll">Clear all</a>` : ""}</span>
       <span>${sumLabel} <b>${inr(sumVal)}</b></span></div>
@@ -372,6 +374,7 @@ function renderExpenses() {
   });
   $("eq").oninput = e => { S.fe.q = e.target.value; S.fe.shown = 150; const pos = e.target.selectionStart; renderExpenses(); const q = $("eq"); q.focus(); q.setSelectionRange(pos, pos); };
   $("eFilt").onclick = exFilterSheet;
+  $("eAdd").onclick = () => manualSheet(null);
   const clr = (id, fn) => { if ($(id)) $(id).onclick = e => { e.preventDefault(); fn(); S.fe.shown = 150; render(); }; };
   clr("eClrK", () => { S.fe.kind = ""; }); clr("eClr", () => { S.fe.cat = ""; }); clr("eClrM", () => { S.fe.min = ""; }); clr("eClrQ", () => { S.fe.q = ""; });
   clr("eClrAll", () => Object.assign(S.fe, {kind: "", cat: "", min: "", q: ""}));
@@ -380,7 +383,7 @@ function renderExpenses() {
   if ($("eSkip")) $("eSkip").onclick = e => { e.preventDefault(); skippedSheet(); };
   if ($("eCsv")) $("eCsv").onclick = e => { e.preventDefault(); shareCsv(`expenses_${from.startsWith("0000") ? "all" : from + "_to_" + to}.csv`,
     ["Date", "Time (email received)", "Payee", "Amount", "Type", "Category", "Account", "Paid from/to", "Counted", "Expected balance after", "Balance check"],
-    rows.slice().reverse().map(t => [t.date, txTime(t, true), t.payee, t.amount.toFixed(2), t.direction, t.category, t.account_name, t.instrument, t.ignored ? "no" : "yes",
+    rows.filter(t => !isBalRow(t)).reverse().map(t => [t.date, txTime(t, true), t.payee, t.amount.toFixed(2), t.direction, t.category, t.account_name, t.instrument, t.ignored ? "no" : "yes",
       t.bal === null ? "" : t.bal.toFixed(2), CSV_MARK[t.mark] || ""])); };
   document.querySelectorAll("#eList [data-tx]").forEach(b => b.onclick = () => txSheet(b.dataset.tx));
 }
@@ -404,10 +407,16 @@ function txTime(t, csv) {
   const tm = d.toLocaleTimeString("en-IN", {hour: "numeric", minute: "2-digit", hour12: true});
   return same ? tm : `email ${d.toLocaleDateString("en-IN", {day: "numeric", month: "short"})}, ${tm}`;
 }
+const isBalRow = t => t.direction === "balance";
 function txRow(t) {
+  if (isBalRow(t)) return `<button class="txr balrow" data-tx="${esc(t.id)}">
+    <i class="av" style="--a:var(--c7)">₹</i>
+    <span class="mid"><span class="p">${esc(t.payee)}</span><span class="sub">${txTime(t) ? esc(txTime(t)) + " · " : ""}balance check · ${esc(t.account_name || t.instrument)}</span></span>
+    <span class="rt"><span class="amt sub">no payment</span>${t.bal === null || t.bal === undefined ? "" : `<span class="bal">${inr(t.bal, t.bal % 1 ? 2 : 0)}${markDot(t)}</span>`}</span></button>`;
+  const waiting = S.ex.edits["payee_cat|" + t.payee.toLowerCase()]?.dirty || S.ex.edits["ignore_tx|" + t.id]?.dirty || S.ex.edits["manual_tx|" + t.id]?.dirty;
   return `<button class="txr ${t.ignored ? "off" : ""}" data-tx="${esc(t.id)}">
     <i class="av" style="--a:${t.direction === "credit" ? "var(--good)" : CAT_COLOR[t.category] ? catColor(t.category) : "var(--ink-2)"}">${esc(initials(t.payee))}</i>
-    <span class="mid"><span class="p">${esc(t.payee)}</span><span class="sub">${txTime(t) ? esc(txTime(t)) + " · " : ""}${esc(t.category)} · ${esc(t.account_name || t.instrument)}${t.parser === "generic" ? ' · <span class="badge amber">please check</span>' : ""}${t.ignored ? ' · <span class="badge grey">not counted</span>' : ""}${S.ex.edits["payee_cat|" + t.payee.toLowerCase()]?.dirty || S.ex.edits["ignore_tx|" + t.id]?.dirty ? " · ⏳" : ""}</span></span>
+    <span class="mid"><span class="p">${esc(t.payee)}</span><span class="sub">${txTime(t) ? esc(txTime(t)) + " · " : ""}${esc(t.category)} · ${esc(t.account_name || t.instrument || (t.parser === "manual" ? "no account" : ""))}${t.parser === "generic" ? ' · <span class="badge amber">please check</span>' : ""}${t.parser === "manual" ? ' · <span class="badge blue">added by you</span>' : ""}${t.ignored ? ' · <span class="badge grey">not counted</span>' : ""}${waiting ? " · ⏳" : ""}</span></span>
     <span class="rt"><span class="amt ${t.direction === "credit" ? "in" : ""}">${t.direction === "credit" ? "+" : ""}${inr(t.amount, t.amount % 1 ? 2 : 0)}</span>
       ${t.bal === null || t.bal === undefined ? "" : `<span class="bal" title="Expected balance after this payment">${inr(t.bal, t.bal % 1 ? 2 : 0)}${markDot(t)}</span>`}</span></button>`;
 }
@@ -441,24 +450,88 @@ function exCharts(spend, first, last, days) {
 }
 function txSheet(id) {
   const t = S.ex.list().find(x => x.id === id); if (!t) return;
-  const same = Object.values(S.ex.tx).filter(x => (x.payee || "").toLowerCase() === t.payee.toLowerCase()).length;
+  const same = S.ex.allTx().filter(x => (x.payee || "").toLowerCase() === t.payee.toLowerCase()).length, bal = isBalRow(t), manual = t.parser === "manual";
+  const a = t.account ? S.ex.accounts().find(x => x.id === t.account) : null, at = MM.txStamp(t), mine = a && a.updates.some(u => u.at === at);
+  const gmail = MM.gmailLink(t.message_id);
   openSheet(`<h2>${esc(t.payee)}</h2>
-    <div class="sum2"><div><small>Amount</small><b style="color:${t.direction === "credit" ? "var(--good)" : "inherit"}">${t.direction === "credit" ? "+" : ""}${inr(t.amount, 2)}</b></div>
-      <div><small>Date${txTime(t) ? " and time" : ""}</small><b>${d8(t.date)}${txTime(t) ? `<br>${esc(txTime(t))}` : ""}</b></div><div><small>Paid ${t.direction === "credit" ? "into" : "from"}</small><b style="font-size:13.5px">${esc(t.account_name || t.instrument)}</b>${t.account_name && t.account_name !== t.instrument ? `<small>${esc(t.instrument)}</small>` : ""}</div>
-      <div><small>Counted in totals</small><b>${t.ignored ? "No" : "Yes"}</b></div>
-      ${t.account ? `<div style="grid-column:1/-1"><small>Expected balance after</small><b>${t.bal === null ? "Not known yet" : inr(t.bal, 2)}${markDot(t)}</b>
-        <small style="font-weight:500;margin-top:3px">${t.bal === null ? "Set this account's current balance (tap it under Accounts) and later payments will show one." : esc(markText(t))}</small></div>` : ""}</div>
-    ${t.vpa ? `<p class="hint">UPI: ${esc(t.vpa)}</p>` : ""}<p class="hint">Email: ${esc(t.subject || "")}${t.parser === "generic" ? " · read with the general rule, please check the amount" : ""}${txTime(t) ? ". The time is when this email arrived." : ""}</p>
-    <div class="fields">${field(`Category <span class="sub">(for all ${same} payment(s) to this payee)</span>`, sel("category", MM.EXP_CATEGORIES, t.category), "full")}</div>
+    <div class="sum2"><div><small>${bal ? "Balance alert" : "Amount"}</small><b style="color:${t.direction === "credit" ? "var(--good)" : "inherit"}">${bal ? "no payment" : (t.direction === "credit" ? "+" : "") + inr(t.amount, 2)}</b></div>
+      <div><small>Date${txTime(t) ? " and time" : ""}</small><b>${d8(t.date)}${txTime(t) ? `<br>${esc(txTime(t))}` : ""}</b></div><div><small>${bal ? "Account" : `Paid ${t.direction === "credit" ? "into" : "from"}`}</small><b style="font-size:13.5px">${esc(t.account_name || t.instrument || "No account")}</b>${t.account_name && t.account_name !== t.instrument ? `<small>${esc(t.instrument)}</small>` : ""}</div>
+      ${bal ? "" : `<div><small>Counted in totals</small><b>${t.ignored ? "No" : "Yes"}</b></div>`}
+      ${a ? `<div style="grid-column:1/-1"><small>Expected ${esc(balWord(a).toLowerCase())} after</small><b>${t.bal === null ? "Not known yet" : inr(t.bal, 2)}${markDot(t)}</b>
+        <small style="font-weight:500;margin-top:3px">${t.bal === null ? "Set this account's balance below, or tap it under Accounts." : esc(markText(t))}</small></div>` : ""}</div>
+    ${a ? `<div class="fields">${field(`${esc(balWord(a))} right after this ${bal ? "alert" : "payment"} (₹) <span class="sub">(if an email was missed: what the bank showed then; later payments follow it)</span>`,
+        inp("amount", "", 'inputmode="decimal" autocomplete="off" placeholder="e.g. 25,000.50"'), "full")}</div>
+      <p class="hint" id="aftDiff">${(n => n ? `${n} other payment${n === 1 ? " has" : "s have"} the same time, so your balance applies after all of them.` : "")(S.ex.list().filter(x => x.account === t.account && MM.txStamp(x) === at).length - 1)}</p>
+      <div class="acts" style="margin-top:4px;flex-direction:row-reverse"><button value="bal" class="btn primary grow" formnovalidate>Save balance</button>${mine ? `<button value="unset" class="btn" formnovalidate>Remove my balance</button>` : ""}</div>` : ""}
+    ${t.vpa ? `<p class="hint">UPI: ${esc(t.vpa)}</p>` : ""}
+    ${manual ? `<p class="hint">You added this payment by hand.</p>`
+      : `<p class="hint">Email: ${esc(t.subject || "")}${t.parser === "generic" ? " · read with the general rule, please check the amount" : ""}${txTime(t) ? ". The time is when this email arrived." : ""}</p>
+        <div class="acts"><button value="mail" class="btn" formnovalidate>Show the bank's email</button>${gmail ? `<a class="btn" href="${esc(gmail)}" target="_blank" rel="noopener noreferrer">Open in Gmail</a>` : ""}</div>`}
+    ${bal ? "" : `<div class="fields" style="margin-top:14px">${field(`Category <span class="sub">(for all ${same} payment(s) to this payee)</span>`, sel("category", MM.EXP_CATEGORIES, t.category), "full")}</div>
     <div class="acts">${t.ignored
       ? `<button value="count1" class="btn">Count this one again</button>${same > 1 ? `<button value="countall" class="btn">Count all ${same} again</button>` : ""}`
-      : `<button value="off1" class="btn">Don't count this one</button>${same > 1 ? `<button value="offall" class="btn">Don't count any to this payee</button>` : ""}`}</div>
-    <div class="err"></div><div class="acts"><button value="cancel" class="btn" formnovalidate>Close</button><button value="save" class="btn primary grow">Save category</button></div>`,
+      : `<button value="off1" class="btn">Don't count this one</button>${same > 1 ? `<button value="offall" class="btn">Don't count any to this payee</button>` : ""}`}</div>`}
+    ${manual ? `<div class="acts"><button value="edit" class="btn" formnovalidate>Edit payment</button><button value="del" class="btn danger" formnovalidate>Delete</button></div>` : ""}
+    <div class="err"></div><div class="acts"><button value="cancel" class="btn" formnovalidate>Close</button>${bal ? "" : `<button value="save" class="btn primary grow">Save category</button>`}</div>`,
     async (fd, act) => {
+      if (act === "mail") return mailSheet(t);
+      if (act === "edit") return manualSheet(t);
+      if (act === "del") {
+        if (!confirm(`Delete "${t.payee}" (${inr(t.amount, 2)})? It was added by hand; this removes it from every device.`)) return;
+        await exCommit(() => S.ex.deleteManual(t.id), "Payment deleted"); return closeSheet();
+      }
+      if (act === "unset") { await exCommit(() => S.ex.deleteBalance(a.id, at), "Your balance removed"); return closeSheet(); }
+      if (act === "bal") {
+        if (!String(fd.amount || "").trim()) throw new Error("Enter the balance");
+        await exCommit(() => S.ex.setBalanceAfter(t.id, fd.amount), `${a.name}: balance saved`); return closeSheet();
+      }
       if (act === "save") { if (fd.category !== t.category) await exCommit(() => S.ex.setPayeeCategory(t.payee, fd.category), `${t.payee}: ${fd.category}`); return closeSheet(); }
       const map = {off1: [true, false], offall: [true, true], count1: [false, false], countall: [false, true]}[act];
       if (map) { await exCommit(() => S.ex.setIgnored(t.id, map[0], map[1]), map[0] ? "Left out of totals" : "Counted again"); closeSheet(); }
-    });
+    },
+    f => { const amt = f.elements.amount; if (!amt) return; amt.oninput = () => {
+      const v = Number(amt.value.replace(/,/g, "")), h = $("aftDiff");
+      h.textContent = t.bal === null || amt.value.trim() === "" || isNaN(v) ? "" : Math.round(v * 100) === Math.round(t.bal * 100)
+        ? "Same as the app worked out." : `${diffText(v - t.bal)}: later payments will be worked out from your figure.`; }; });
+}
+/** The bank email behind one payment, read again from Gmail through my private script (nothing of it is stored). */
+async function mailSheet(t) {
+  const back = `<button value="back" class="btn" formnovalidate>Back</button>`, onAct = async (fd, act) => { if (act === "back") txSheet(t.id); };
+  openSheet(`<h2>The bank's email</h2><p class="hint">Reading it from Gmail…</p><div class="acts">${back}<button value="cancel" class="btn" formnovalidate>Close</button></div>`, onAct);
+  let m = null, err = "";
+  try {
+    if (!S.ex.linked()) throw new Error("Link your private expenses sheet first");
+    m = (await MM.makeClient(S.ex.cfg.exp_url, S.ex.cfg.exp_token, undefined, "expenses sheet")("mail", {id: t.id, message_id: t.message_id || ""})).mail || {};
+  } catch (e) { err = e.code === "offline" ? "You're offline. Try again when connected." : e.message; }
+  if (!$("sheet").open) return;
+  const gmail = MM.gmailLink(t.message_id || (m && m.message_id));
+  openSheet(`<h2>The bank's email</h2>
+    ${err ? `<p class="err">${esc(err)}</p>` : `<div class="mailhead"><span>Subject</span><b>${esc(m.subject)}</b><span>From</span><span>${esc(m.from)}</span>${m.date ? `<span>Received</span><span>${esc(m.date)}</span>` : ""}</div>
+      <pre class="mailtext">${esc(m.text || "(no text in this email)")}</pre>`}
+    <div class="acts">${gmail ? `<a class="btn" href="${esc(gmail)}" target="_blank" rel="noopener noreferrer">Open in Gmail</a>` : ""}${back}<button value="cancel" class="btn primary grow" formnovalidate>Close</button></div>`, onAct);
+}
+/** Add a payment by hand (or change one added by hand): only the amount is needed; the rest is filled in. */
+function manualSheet(t) {
+  const now = new Date(), pad = n => String(n).padStart(2, "0"), when = t && t.received_at ? new Date(t.received_at) : null;
+  const accts = S.ex.accounts().slice().sort((x, y) => (x.part_of ? 1 : 0) - (y.part_of ? 1 : 0)), byId = Object.fromEntries(accts.map(a => [a.id, a]));
+  const busiest = accts.filter(a => !a.part_of).sort((x, y) => y.count - x.count)[0];
+  const cur = t ? ((accts.find(a => a.label === t.instrument) || {}).id || "") : (S.fe.acct || (busiest || {}).id || "");
+  openSheet(`<h2>${t ? "Change this payment" : "Add a payment"}</h2>
+    <p class="hint">For a payment whose bank email never came. It counts like any other payment and syncs to your laptop.</p>
+    <div class="fields">
+      ${field("Amount (₹)", inp("amount", t ? String(t.amount) : "", 'inputmode="decimal" autocomplete="off" required placeholder="e.g. 450"'))}
+      ${field("Money", sel("direction", [["debit", "Spent"], ["credit", "Received"]], t ? t.direction : "debit"))}
+      ${field("Paid to / received from (optional)", inp("payee", t && t.payee !== "Added by hand" ? t.payee : "", 'maxlength="60" autocomplete="off" placeholder="e.g. Vegetable shop"'), "full")}
+      ${field("Account", sel("account", [...accts.map(a => [a.id, a.part_of ? `${a.name} (in ${(byId[a.part_of] || {}).name || ""})` : a.name]), ["", "No account"]], cur), "full")}
+      ${field("Date", inp("date", t ? t.date : today(), `type="date" required max="${today()}"`))}
+      ${field("Time (optional)", inp("time", when ? `${pad(when.getHours())}:${pad(when.getMinutes())}` : t ? "" : `${pad(now.getHours())}:${pad(now.getMinutes())}`, 'type="time"'))}
+    </div><div class="err"></div>
+    <div class="acts"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="save" class="btn primary grow">${t ? "Save" : "Add payment"}</button></div>`,
+    async fd => {
+      await exCommit(() => S.ex.saveManual(fd, t ? t.id : ""), t ? "Payment saved" : "Payment added");
+      closeSheet();
+    },
+    f => { if (!t) setTimeout(() => f.elements.amount.focus(), 50); });
 }
 async function exCommit(fn, msg) { fn(); await S.ex.save(); if (msg) toast(msg); render(); scheduleExSync(); }
 /** Filters for the list only (totals and charts keep showing the whole period and account). */

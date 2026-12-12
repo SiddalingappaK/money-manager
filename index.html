@@ -172,6 +172,13 @@
   .btn.primary { background: var(--hero); border-color: transparent; color: #fff; box-shadow: 0 10px 24px -12px color-mix(in srgb, #6d28d9 80%, transparent); }
   .btn.primary:hover { filter: brightness(1.06); }
   .btn.danger { color: var(--critical); }
+  a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; color: var(--accent-ink, var(--accent)); }
+  .bar #eAdd { flex: none; white-space: nowrap; }
+  .txr.balrow .amt { font-weight: 500; font-size: 12.5px; color: var(--muted); }
+  .mailhead { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 13px; margin: 2px 0 10px; overflow-wrap: anywhere; }
+  .mailhead span:nth-child(odd) { color: var(--muted); }
+  .mailtext { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.5; margin: 0; max-height: 55vh; overflow: auto;
+    background: var(--chip); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 12px 14px; }
   .btn.sm { padding: 7px 12px; font-size: 13px; }
   .btn:disabled { opacity: .6; }
   .btn .badge-n { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; margin-left: 6px; text-align: center; }
