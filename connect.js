@@ -15,7 +15,7 @@ const CSS = `
 .mc-h{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:18px 0 6px;font-size:14.5px;font-weight:700}
 .mc-h .r{font-variant-numeric:tabular-nums;white-space:nowrap}
 .mc-list{border-top:1px solid var(--line-2)}
-.mc-row{display:flex;align-items:flex-start;gap:12px;padding:10px 4px;border-bottom:1px solid var(--line-2);min-width:0}
+.mc-row{display:flex;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid var(--line-2);min-width:0}
 .mc-row>.m{flex:1;min-width:0;overflow-wrap:anywhere}.mc-row .n{flex:none;text-align:right;font-variant-numeric:tabular-nums;max-width:55%}
 .mc-row b{font-weight:650}.mc-sub{font-size:12.5px;color:var(--muted);line-height:1.45}.mc-row .n .mc-sub{white-space:normal}
 .mc-tap{cursor:pointer}.mc-tap:hover{background:var(--hover)}.mc-tap:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
@@ -28,7 +28,8 @@ const CSS = `
 .mc-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px;margin:0 0 14px}
 .mc-filters select,.mc-per{font:inherit;font-size:14px;color:var(--ink);background-color:var(--t-input-bg,var(--surface));border:1px solid var(--line-2);border-radius:12px;padding:10px 12px;min-width:0;width:100%}
 .mc-per{width:auto;padding:7px 10px;max-width:100%}
-.mc-page{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding-bottom:20px}.mc-page>.card{margin:0;min-width:0}
+.mc-page{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding-bottom:20px}.mc-page .card{margin:0;min-width:0}.mc-col{display:contents}
+.mc-o2{order:2}.mc-o3{order:3}.mc-o4{order:4}.mc-o5{order:5}.mc-o6{order:6}
 .mc-page h2{font-size:16px;font-weight:700;letter-spacing:-.01em;margin:0 0 4px}
 .mc-hero{background:var(--t-hero-bg,var(--hero));color:var(--t-hero-ink,#fff);border:var(--t-hero-border,0);border-radius:18px;padding:20px 22px;box-shadow:var(--t-hero-shadow,var(--shadow));min-width:0}
 .mc-hero .l{font-size:13.5px;font-weight:600;opacity:.88}.mc-hero .v{font-size:clamp(28px,8.5vw,42px);font-weight:750;letter-spacing:-.03em;font-variant-numeric:tabular-nums;line-height:1.15;margin:4px 0 14px;overflow-wrap:anywhere}
@@ -36,7 +37,7 @@ const CSS = `
 .mc-eq div{display:flex;justify-content:space-between;gap:14px}.mc-eq b{font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
 .mc-fd{border:1px solid var(--line-2);border-radius:14px;padding:4px 12px 10px;margin-top:10px;min-width:0}.mc-fd>.mc-row{border-bottom:0}
 .mc-br{margin-left:8px;border-left:2px solid var(--line-2);padding-left:14px;min-width:0}
-.mc-br>.mc-row{border-bottom:0;padding:7px 4px;position:relative}.mc-br>.mc-row::before{content:"";position:absolute;left:-14px;top:18px;width:11px;border-top:2px solid var(--line-2)}
+.mc-br>.mc-row{border-bottom:0;padding:7px 0;position:relative}.mc-br>.mc-row::before{content:"";position:absolute;left:-14px;top:18px;width:11px;border-top:2px solid var(--line-2)}
 .mc-bar{display:flex;gap:2px;height:14px;margin:12px 0 10px}.mc-bar i{display:block;min-width:4px;border-radius:4px}
 .mc-leg{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--ink-2)}.mc-leg i,.mc-dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:7px}
 .mc-leg b{color:var(--ink);font-variant-numeric:tabular-nums}
@@ -50,8 +51,9 @@ const CSS = `
 .mc-chart svg{display:block;width:100%;height:auto}.mc-chart text{font-size:11px;fill:var(--muted)}
 .mc-page details>summary{cursor:pointer;font-weight:600;font-size:13.5px;margin-top:12px;color:var(--ink-2)}
 @media(max-width:480px){.mc-scroll table{font-size:12px}.mc-scroll th,.mc-scroll td{padding:7px 2px}.mc-scroll th{font-size:11.5px}}
-@media(min-width:760px){.mc-eq{grid-template-columns:repeat(4,auto);justify-content:space-between;gap:16px}.mc-eq div{display:block}.mc-eq b{display:block;font-size:17px;margin-top:2px}}
-@media(min-width:1100px){.mc-page{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}.mc-page>.w{grid-column:1/-1}}
+@media(min-width:760px){.mc-eq{grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}.mc-eq div{display:block}.mc-eq b{display:block;font-size:17px;margin-top:2px}}
+/* Wide: two independent columns, so a short card never leaves a hole beside a tall one. Narrow: one column, in reading order. */
+@media(min-width:1100px){.mc-page{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}.mc-page>.w{grid-column:1/-1}.mc-col{display:flex;flex-direction:column;gap:14px;min-width:0}}
 `;
 
 root.MMConnect = function (ui) {
@@ -128,7 +130,7 @@ function renewForm(i, r) {
     <p class="hint">The app worked out <b>${inr(r.before, 2)}</b>. Type what the bank really used; leave a box empty to keep the app's figure. Later renewals follow from this one.</p>
     <div class="${ui.grid}">
       ${field("Amount renewed (₹)", inp("amount", fix.amount ?? "", `inputmode="decimal" placeholder="${r.before.toFixed(2)}"`), "full")}
-      ${field("If that differs, it is because of", sel("moved", [["0", "Tax, or the bank's own interest figure"], ["1", "Money I took out or added"]], fix.moved ? "1" : "0"), "full")}
+      ${field("If that differs, it is because of", sel("moved", [["0", "Tax or the bank's own figure"], ["1", "Money I took out or added"]], fix.moved ? "1" : "0"), "full")}
       ${field("Interest rate (% a year)", inp("rate", fix.rate ?? "", `inputmode="decimal" placeholder="${esc(r.rate)}"`))}
       ${field("New FD number", inp("fd_number", fix.fd_number ?? "", `maxlength="60" autocomplete="off" placeholder="${esc(r.fd_number || "same as before")}"`))}
     </div>${foot(`${btn("back", "Back")}${btn("save", "Save", "primary grow", "")}`)}`,
@@ -257,7 +259,7 @@ async function linkForm({t = null, loan = null, link = null, back = null}) {
   ui.open(`${title(link ? "Change this link" : "Link money taken to lending")}
     <p class="hint">Say how much of the money taken from a deposit went into a loan. One loan can use several deposits, and one deposit can go to several people.</p>
     <div class="${ui.grid}">
-      ${field("Money taken", sel("taking_id", rowsT.map(x => [x.id, `${x.inv_name}: ${inr(x.amount)} on ${d8(x.date)}`]), t?.id), "full")}
+      ${field("Money taken", sel("taking_id", rowsT.map(x => [x.id, `${inr(x.amount)} on ${d8(x.date)}, ${x.inv_name}`]), t?.id), "full")}
       ${rowsL.length ? field("Lent to", sel("loan_id", rowsL.map(x => [x.id, `${x.borrower}: ${inr(x.lent)} on ${d8(x.start_date)}${x.status === "closed" ? " (closed)" : ""}`]), loan?.id), "full") : `<p class="full hint">There is no loan left to link. Lend the money first.</p>`}
       ${rowsL.length ? field("Amount that went into it (₹)", inp("amount", link ? link.amount : "", 'required inputmode="decimal" autocomplete="off"'), "full") : ""}
       <div class="full hint" data-out aria-live="polite"></div>
@@ -356,7 +358,7 @@ function chart(el, rows) {
     s += `<g><title>${esc(monthName(r.k, true))}: deposits ${inr(r.fd)}, lending ${inr(r.lend)}, bank −${inr(r.bank)}, yours ${inr(r.net)}</title>`
       + bar(x, y(0), y(fd), C_FD, lend ? 0 : 1) + bar(x, y(fd) - gap, Math.min(y(fd) - gap, y(fd + lend)), C_LEND, 1) + (r.bank > 0 ? bar(x, y(0) + 1, y(-r.bank), C_BANK, -1) : "")
       + `<rect x="${L + n * bw}" y="${T}" width="${bw}" height="${ph}" fill="transparent"/></g>`;
-    if (n % every === 0) s += `<text x="${L + n * bw + bw / 2}" y="${H - 5}" text-anchor="middle">${esc(st.period === "all" ? r.k : new Date(r.k + "-01T00:00:00").toLocaleDateString("en-IN", {month: "short"}))}</text>`;
+    if (n % every === 0) s += `<text x="${L + n * bw + bw / 2}" y="${H - 5}" text-anchor="middle">${esc(st.period === "all" ? r.k : new Date(r.k + "-01T00:00:00").toLocaleDateString("en-IN", {month: "short"}).slice(0, 3))}</text>`;
   });
   el.innerHTML = s + "</svg>";
 }
@@ -394,37 +396,41 @@ function renderSummary(el, d) {
   const rows = earnings(v), sum = k => total(rows, k);
   const out = v.takings.filter(t => !t.settled), took = total(out, "amount"), linked = total(out, t => Math.min(t.amount, t.linked));
   const profit = v.loans.filter(l => l.link_count), next = coming(v, f), shown = st.all ? next : next.slice(0, 8);
+  const part = (x, sign) => x >= 0.5 ? `${sign} ${inr(x)}` : inr(0), cell = x => Math.abs(x) >= 0.5 ? inr(x) : "–";
   const filter = (k, label) => `<select data-f="${k}" aria-label="${label}"><option value="">${label}</option>${opts[k].map(o => `<option${o === st[k] ? " selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
   el.innerHTML = `<div class="mc-filters">${filter("owner", "Everyone's money")}${filter("bank", "All banks")}${filter("borrower", "All borrowers")}${opts.tag.length ? filter("tag", "All tags") : ""}</div>
   <div class="mc-page">
     <section class="mc-hero w"><div class="l">${on ? "Total for this filter" : "Your money after paying the bank"}${d.asof === ui.today() ? "" : `, ${at(d.asof)}`}</div><div class="v">${inr(f.net)}</div>
-      <div class="mc-eq"><div><span>Investments</span><b>+ ${inr(f.inv)}</b></div><div><span>Lent, still with borrowers</span><b>+ ${inr(f.lent)}</b></div>
-        <div><span>Interest borrowers owe you</span><b>+ ${inr(f.due)}</b></div><div><span>Owed to the bank</span><b>− ${inr(f.owed)}</b></div></div></section>
+      <div class="mc-eq"><div><span>Investments</span><b>${part(f.inv, "+")}</b></div><div><span>Lent, still with borrowers</span><b>${part(f.lent, "+")}</b></div>
+        <div><span>Interest borrowers owe you</span><b>${part(f.due, "+")}</b></div><div><span>Owed to the bank</span><b>${part(f.owed, "−")}</b></div></div></section>
     ${on && (st.bank || st.borrower || st.tag) ? `<p class="hint w" style="margin:-4px 4px 0">A filter also keeps what is connected to it, and counts those deposits and loans in full.</p>` : ""}
-    <section class="card"><h2>How your money is connected</h2><p class="hint">Deposit, then money taken from it, then who it was lent to. Tap any line to open it.</p>${flow(v)}</section>
-    <section class="card"><h2>Interest by ${st.period === "all" ? "year" : "month"}</h2>
-      <div class="mc-ctl"><div class="mc-seg" role="group" aria-label="What to count">${[["earned", "Earned"], ["got", "Received"]].map(([k, l]) => `<span role="button" tabindex="0" data-mode="${k}" aria-pressed="${st.mode === k}">${l}</span>`).join("")}</div>
-        <select class="mc-per" data-per aria-label="Period"><option value="12m">Last 12 months</option>${years.map(y => `<option value="${y}"${st.period === y ? " selected" : ""}>${y}</option>`).join("")}<option value="all"${st.period === "all" ? " selected" : ""}>All years</option></select></div>
-      <div class="mc-leg"><span><i style="background:${C_FD}"></i>Deposits</span><span><i style="background:${C_LEND}"></i>Lending</span><span><i style="background:${C_BANK}"></i>Bank's interest</span></div>
-      <div class="mc-chart" data-chart></div>
-      <div class="mc-scroll"><table><thead><tr><th>${st.period === "all" ? "Year" : "Month"}</th><th>Deposits</th><th>Lending</th><th>Bank</th><th>Yours</th></tr></thead>
-        <tbody>${[...rows].reverse().filter(r => r.fd || r.lend || r.bank).map(r => `<tr><td>${esc(monthName(r.k))}</td><td>${inr(r.fd)}</td><td>${inr(r.lend)}</td><td>${r.bank ? "−" + inr(r.bank) : "–"}</td><td><b>${minus(r.net)}</b></td></tr>`).join("") || `<tr><td colspan="5">Nothing in this period</td></tr>`}</tbody>
-        <tfoot><tr><td>Total</td><td>${inr(sum("fd"))}</td><td>${inr(sum("lend"))}</td><td>${sum("bank") ? "−" + inr(sum("bank")) : "–"}</td><td>${minus(sum("net"))}</td></tr></tfoot></table></div>
-      <p class="hint">${st.mode === "earned" ? "Earned counts interest as it builds up, received or not." : "Received counts money that reached you: interest borrowers paid, interest paid out by the bank, and deposits you closed, minus interest you paid the bank."}</p>
-      <div class="mc-h"><span>Not received yet</span></div><div class="mc-list">
+    <div class="mc-col">
+    <section class="card"><h2>How your money is connected</h2>${v.takings.length ? `<p class="hint">Deposit, then money taken from it, then who it was lent to. Tap any line to open it.</p>` : ""}${flow(v)}</section>
+    <section class="card mc-o3"><h2>Not received yet</h2><div class="mc-list">
         <div class="mc-row"><div class="m">Borrowers owe you</div><div class="n"><b>${inr(f.due)}</b></div></div>
         <div class="mc-row"><div class="m">Interest inside your deposits</div><div class="n"><b>${inr(total(f.live, i => i.payout === "payout" ? 0 : i.interest_earned))}</b></div></div>
         <div class="mc-row"><div class="m">You owe the bank in interest</div><div class="n"><b>${total(out, "interest_due") > .5 ? "−" : ""}${inr(total(out, "interest_due"))}</b></div></div></div></section>
-    ${took ? `<section class="card"><h2>Where the money you took is</h2><div class="mc-bar" role="img" aria-label="${inr(linked)} lent out, ${inr(took - linked)} not linked">${linked ? `<i style="flex:${linked};background:${C_LEND}"></i>` : ""}${took - linked > .5 ? `<i style="flex:${took - linked};background:${C_REST}"></i>` : ""}</div>
+    ${took ? `<section class="card mc-o4"><h2>Where the money you took is</h2><div class="mc-bar" role="img" aria-label="${inr(linked)} lent out, ${inr(took - linked)} not linked">${linked ? `<i style="flex:${linked};background:${C_LEND}"></i>` : ""}${took - linked > .5 ? `<i style="flex:${took - linked};background:${C_REST}"></i>` : ""}</div>
       <div class="mc-leg"><span><i style="background:${C_LEND}"></i>Lent out <b>${inr(linked)}</b></span><span><i style="background:${C_REST}"></i>Not linked to a loan <b>${inr(took - linked)}</b></span></div>
       <p class="hint">Of ${inr(took)} taken and not fully paid back.</p></section>` : ""}
-    ${profit.length ? `<section class="card"><h2>Profit on loans made with the bank's money</h2><div class="mc-list">${profit.map(l => `<div ${tap(`data-loan="${esc(l.id)}"`)}><div class="m"><b>${esc(l.borrower)}</b>
+    ${profit.length ? `<section class="card mc-o5"><h2>Profit on loans made with the bank's money</h2><div class="mc-list">${profit.map(l => `<div ${tap(`data-loan="${esc(l.id)}"`)}><div class="m"><b>${esc(l.borrower)}</b>
         <div class="mc-sub">pays ${inr(l.interest_accrued)}, bank takes ${inr(l.bank_interest)}</div></div><div class="n"><b>${signed(l.profit)}</b><div class="mc-sub">received ${signed(l.profit_received)}</div></div></div>`).join("")}
       ${profit.length > 1 ? `<div class="mc-row"><div class="m"><b>Total</b></div><div class="n"><b>${signed(total(profit, "profit"))}</b><div class="mc-sub">received ${signed(total(profit, "profit_received"))}</div></div></div>` : ""}</div>
       <p class="hint">Profit is what each loan has earned so far. Received is what has actually been paid, on both sides.</p></section>` : ""}
-    <section class="card"><h2>Coming up</h2>${next.length ? `<div class="mc-list">${shown.map(e => `<div ${tap(e.inv ? `data-inv="${esc(e.inv)}"` : e.loan ? `data-loan="${esc(e.loan)}"` : `data-take="${esc(e.take)}"`)}><div class="m"><b>${esc(e.what)}</b>
+    <section class="card mc-o6"><h2>Coming up</h2>${next.length ? `<div class="mc-list">${shown.map(e => `<div ${tap(e.inv ? `data-inv="${esc(e.inv)}"` : e.loan ? `data-loan="${esc(e.loan)}"` : `data-take="${esc(e.take)}"`)}><div class="m"><b>${esc(e.what)}</b>
         <div class="mc-sub">${d8(e.date)}</div></div><div class="n"><b>${inr(e.amount)}</b><div class="mc-sub">${esc(e.sub || "")}</div></div></div>`).join("")}</div>${next.length > shown.length ? `<p><button type="button" class="${ui.btn} sm" data-more="1">Show all ${next.length}</button></p>` : ""}`
       : `<p class="hint">No dates ahead.</p>`}</section>
+    </div><div class="mc-col">
+    <section class="card mc-o2"><h2>Interest by ${st.period === "all" ? "year" : "month"}</h2>
+      <div class="mc-ctl"><div class="mc-seg" role="group" aria-label="What to count">${[["earned", "Earned"], ["got", "Received"]].map(([k, l]) => `<span role="button" tabindex="0" data-mode="${k}" aria-pressed="${st.mode === k}">${l}</span>`).join("")}</div>
+        <select class="mc-per" data-per aria-label="Period"><option value="12m">Last 12 months</option>${years.map(y => `<option value="${y}"${st.period === y ? " selected" : ""}>${y}</option>`).join("")}<option value="all"${st.period === "all" ? " selected" : ""}>All years</option></select></div>
+      <div class="mc-leg">${[["fd", C_FD, "Deposits"], ["lend", C_LEND, "Lending"], ["bank", C_BANK, "Bank's interest"]].filter(x => rows.some(r => r[x[0]])).map(x => `<span><i style="background:${x[1]}"></i>${x[2]}</span>`).join("")}</div>
+      <div class="mc-chart" data-chart></div>
+      <div class="mc-scroll"><table><thead><tr><th>${st.period === "all" ? "Year" : "Month"}</th><th>Deposits</th><th>Lending</th><th>Bank</th><th>Yours</th></tr></thead>
+        <tbody>${[...rows].reverse().filter(r => r.fd || r.lend || r.bank).map(r => `<tr><td>${esc(monthName(r.k))}</td><td>${cell(r.fd)}</td><td>${cell(r.lend)}</td><td>${r.bank ? "−" + inr(r.bank) : "–"}</td><td><b>${minus(r.net)}</b></td></tr>`).join("") || `<tr><td colspan="5">Nothing in this period</td></tr>`}</tbody>
+        <tfoot><tr><td>Total</td><td>${cell(sum("fd"))}</td><td>${cell(sum("lend"))}</td><td>${sum("bank") ? "−" + inr(sum("bank")) : "–"}</td><td>${minus(sum("net"))}</td></tr></tfoot></table></div>
+      <p class="hint">${st.mode === "earned" ? "Earned counts interest as it builds up, received or not." : "Received counts money that reached you: interest borrowers paid, interest paid out by the bank, and deposits you closed, minus interest you paid the bank."}</p></section>
+    </div>
   </div>`;
   const again = () => renderSummary(el, d);
   el.querySelectorAll("[data-f]").forEach(x => x.onchange = () => { st[x.dataset.f] = x.value; again(); });
@@ -433,6 +439,14 @@ function renderSummary(el, d) {
   wire(el, "more", () => { st.all = true; again(); });
   wire(el, "inv", invDetail); wire(el, "take", takeDetail); wire(el, "loan", ui.openLoan);
   chart(el.querySelector("[data-chart]"), rows);
+  balance(el);
+}
+/** Wide screens: the first card of each column stays, every other card goes to the column that is shorter so far. */
+function balance(el) {
+  const cols = [...el.querySelectorAll(".mc-col")];
+  if (cols.length < 2 || getComputedStyle(cols[0]).display === "contents") return;
+  const rest = [...cols[0].children].slice(1), h = cols.map(c => c.firstElementChild.offsetHeight);
+  rest.forEach(card => { const tall = card.offsetHeight + 14, n = h[1] < h[0] ? 1 : 0; cols[n].append(card); h[n] += tall; });
 }
 return {invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, earnings, coming, st}};
 };

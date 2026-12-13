@@ -11,7 +11,7 @@ const d8 = s => s ? new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: 
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.6.0";
+const APP_VERSION = "1.6.1";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -351,7 +351,7 @@ function renderExpenses() {
       <div class="ctitle">Spending per ${days <= 45 ? "day" : days <= 200 ? "week" : "month"}</div><div id="eCol"></div>
       <div class="cgrid"><div><div class="ctitle">By category · tap to list</div><div id="eCats"></div></div>
       <div><div class="ctitle">Top payees · tap to list</div><div id="ePay"></div></div></div></div></details>
-    <div class="bar" id="eBar"><input type="search" id="eq" placeholder="Search payments" aria-label="Search payee, amount, account or category" title="Search payee, amount, account or category" value="${esc(S.fe.q)}">
+    <div class="bar" id="eBar"><input type="search" id="eq" placeholder="Search" aria-label="Search payee, amount, account or category" title="Search payee, amount, account or category" value="${esc(S.fe.q)}">
       <button class="btn" id="eFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button>
       <button class="btn primary" id="eAdd" aria-label="Add a payment by hand" title="Add a payment whose bank email never came">+ Add</button></div>
     <div class="totals"><span class="chips">${rows.length} shown${S.fe.kind ? chip("eClrK", exKindName(S.fe.kind)) : ""}${S.fe.cat ? chip("eClr", S.fe.cat) : ""}${
