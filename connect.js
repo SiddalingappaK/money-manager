@@ -1,0 +1,439 @@
+/* Money Manager – how investments, money taken from them and lending connect: their windows and the Summary page.
+ * One file for both apps: the laptop serves a copy of this exact file (test_finance.py checks they are the same).
+ * The app passes `ui`: its own dialog, form helpers and data calls. All numbers come from finance_core.py / core.js.
+ */
+(function (root) {
+"use strict";
+const METHODS = [["yearly", "Yearly"], ["half-yearly", "Half-yearly"], ["quarterly", "Quarterly"],
+  ["monthly", "Monthly"], ["simple", "Simple interest"]];
+const METHOD_WORD = {yearly: "compounded yearly", "half-yearly": "compounded half-yearly", quarterly: "compounded quarterly", monthly: "compounded monthly", simple: "simple interest"};
+const PER_YEAR = {yearly: 1, "half-yearly": 2, quarterly: 4, monthly: 12, simple: 0};
+// Colour follows the thing, on every chart here: deposits, lending, the bank.
+const C_FD = "var(--c3)", C_LEND = "var(--c7)", C_BANK = "var(--c2)", C_REST = "var(--rest)";
+
+const CSS = `
+.mc-h{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:18px 0 6px;font-size:14.5px;font-weight:700}
+.mc-h .r{font-variant-numeric:tabular-nums;white-space:nowrap}
+.mc-list{border-top:1px solid var(--line-2)}
+.mc-row{display:flex;align-items:flex-start;gap:12px;padding:10px 4px;border-bottom:1px solid var(--line-2);min-width:0}
+.mc-row>.m{flex:1;min-width:0;overflow-wrap:anywhere}.mc-row .n{flex:none;text-align:right;font-variant-numeric:tabular-nums;max-width:55%}
+.mc-row b{font-weight:650}.mc-sub{font-size:12.5px;color:var(--muted);line-height:1.45}.mc-row .n .mc-sub{white-space:normal}
+.mc-tap{cursor:pointer}.mc-tap:hover{background:var(--hover)}.mc-tap:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.mc-x{border:0!important;background:none!important;box-shadow:none!important;color:var(--critical)!important;padding:4px 8px!important;font-size:15px;cursor:pointer;flex:none;min-height:0}
+.mc-pos{color:color-mix(in oklab,var(--good) 82%,var(--ink))}.mc-neg{color:color-mix(in oklab,var(--critical) 85%,var(--ink))}
+.mc-ask{border:1px solid color-mix(in srgb,var(--c4) 60%,var(--line-2));background:color-mix(in srgb,var(--c4) 12%,transparent);border-radius:14px;padding:12px 14px;margin:10px 0}
+.mc-ask .b{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.mc-when{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;font-size:13.5px;margin:4px 0 0}
+.mc-when input{font:inherit;font-size:16px;color:var(--ink);background:var(--surface-2);border:1px solid var(--line-2);border-radius:10px;padding:7px 9px;max-width:100%;min-width:0}
+.mc-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px;margin:0 0 14px}
+.mc-filters select,.mc-per{font:inherit;font-size:14px;color:var(--ink);background-color:var(--t-input-bg,var(--surface));border:1px solid var(--line-2);border-radius:12px;padding:10px 12px;min-width:0;width:100%}
+.mc-per{width:auto;padding:7px 10px;max-width:100%}
+.mc-page{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding-bottom:20px}.mc-page>.card{margin:0;min-width:0}
+.mc-page h2{font-size:16px;font-weight:700;letter-spacing:-.01em;margin:0 0 4px}
+.mc-hero{background:var(--t-hero-bg,var(--hero));color:var(--t-hero-ink,#fff);border:var(--t-hero-border,0);border-radius:18px;padding:20px 22px;box-shadow:var(--t-hero-shadow,var(--shadow));min-width:0}
+.mc-hero .l{font-size:13.5px;font-weight:600;opacity:.88}.mc-hero .v{font-size:clamp(28px,8.5vw,42px);font-weight:750;letter-spacing:-.03em;font-variant-numeric:tabular-nums;line-height:1.15;margin:4px 0 14px;overflow-wrap:anywhere}
+.mc-eq{display:grid;gap:7px;border-top:1px solid color-mix(in srgb,currentColor 28%,transparent);padding-top:12px;font-size:14px}
+.mc-eq div{display:flex;justify-content:space-between;gap:14px}.mc-eq b{font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mc-fd{border:1px solid var(--line-2);border-radius:14px;padding:4px 12px 10px;margin-top:10px;min-width:0}.mc-fd>.mc-row{border-bottom:0}
+.mc-br{margin-left:8px;border-left:2px solid var(--line-2);padding-left:14px;min-width:0}
+.mc-br>.mc-row{border-bottom:0;padding:7px 4px;position:relative}.mc-br>.mc-row::before{content:"";position:absolute;left:-14px;top:18px;width:11px;border-top:2px solid var(--line-2)}
+.mc-bar{display:flex;gap:2px;height:14px;margin:12px 0 10px}.mc-bar i{display:block;min-width:4px;border-radius:4px}
+.mc-leg{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--ink-2)}.mc-leg i,.mc-dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:7px}
+.mc-leg b{color:var(--ink);font-variant-numeric:tabular-nums}
+.mc-ctl{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin:8px 0 12px}
+.mc-seg{display:inline-flex;gap:2px;padding:3px;border-radius:12px;background:var(--chip);border:1px solid var(--line);max-width:100%}
+.mc-seg span{padding:6px 12px;border-radius:9px;font-size:13px;font-weight:600;color:var(--ink-2);cursor:pointer}.mc-seg span[aria-pressed=true]{background:var(--raise,var(--surface));color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.18)}
+.mc-seg span:focus-visible{outline:2px solid var(--accent)}
+.mc-scroll{overflow-x:auto;position:relative}.mc-scroll table{width:100%;border-collapse:collapse;font-size:13px}
+.mc-scroll th,.mc-scroll td{padding:7px 6px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;border-bottom:1px solid var(--line)}
+.mc-scroll th{font-size:12px;font-weight:600;color:var(--muted)}.mc-scroll th:first-child,.mc-scroll td:first-child{text-align:left;padding-left:0}.mc-scroll tfoot td{font-weight:700;border-top:1px solid var(--line-2);border-bottom:0}
+.mc-chart svg{display:block;width:100%;height:auto}.mc-chart text{font-size:11px;fill:var(--muted)}
+.mc-page details>summary{cursor:pointer;font-weight:600;font-size:13.5px;margin-top:12px;color:var(--ink-2)}
+@media(max-width:480px){.mc-scroll table{font-size:12px}.mc-scroll th,.mc-scroll td{padding:7px 2px}.mc-scroll th{font-size:11.5px}}
+@media(min-width:760px){.mc-eq{grid-template-columns:repeat(4,auto);justify-content:space-between;gap:16px}.mc-eq div{display:block}.mc-eq b{display:block;font-size:17px;margin-top:2px}}
+@media(min-width:1100px){.mc-page{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}.mc-page>.w{grid-column:1/-1}}
+`;
+
+root.MMConnect = function (ui) {
+const {esc, inr, pct, d8, field, inp, sel, dl, tagsOf, uniq} = ui;
+if (!document.getElementById("mcCss")) document.head.append(Object.assign(document.createElement("style"), {id: "mcCss", textContent: CSS}));
+
+// ------------------------------------------------------------------ small pieces
+const btn = (value, label, cls = "", attrs = "formnovalidate") => `<button value="${value}" class="${ui.btn} ${cls}" ${attrs}>${label}</button>`;
+const title = t => `<${ui.h}>${t}</${ui.h}>`;
+const sums = list => `<div class="${ui.sum}">${list.filter(Boolean).map(([l, v, cls]) => `<div><small>${l}</small><b class="${cls || ""}">${v}</b></div>`).join("")}</div>`;
+const foot = html => `<div class="err" role="alert"></div><div class="${ui.foot}">${html}</div>`;
+const signed = (v, dp = 0) => `<span class="${v > 0.004 ? "mc-pos" : v < -0.004 ? "mc-neg" : ""}">${v > 0.004 ? "+" : v < -0.004 ? "−" : ""}${inr(Math.abs(v), dp)}</span>`;
+const minus = v => v < -0.5 ? `<span class="mc-neg">−${inr(-v)}</span>` : inr(v);  // for tables: the sign only when it is a loss
+const tagHtml = s => tagsOf(s).map(t => `<span class="tag sm">${esc(t)}</span>`).join(" ");
+const at = day => !day || day === ui.today() ? "today" : `on ${d8(day)}`;  // the date the figures are worked out for
+const tap = attrs => `class="mc-row mc-tap" role="button" tabindex="0" ${attrs}`;
+const bankOf = x => x.institution || x.inv_name || x.name;
+const fdName = x => esc(x.inv_name || x.name), fdNo = x => (x.fd_number_now || x.fd_number) ? `no. ${x.fd_number_now || x.fd_number}` : "";
+const clean = v => String(v ?? "").replace(/[,₹\s]/g, "");
+/** Click and Enter/Space on everything with this data attribute. */
+function wire(el, attr, fn) {
+  el.querySelectorAll(`[data-${attr}]`).forEach(x => {
+    x.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); Promise.resolve(fn(x.getAttribute("data-" + attr), x)).catch(ex => ui.toast(ex.message, 5000)); });
+    if (x.tagName !== "BUTTON") x.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); x.click(); } });
+  });
+}
+const about = (inv, live) => ({table: "investments", id: inv.id, label: inv.name || inv.kind, live});
+async function find(list, id, gone) {
+  const c = await ui.load(), x = c[list].find(r => r.id === id);
+  if (!x) { ui.close(); ui.toast(gone); }
+  return [c, x];
+}
+
+// ------------------------------------------------------------------ one investment
+async function invDetail(id) {
+  const [c, i] = await find("investments", id, "That investment is no longer here");
+  if (!i) return;
+  const takes = c.takings.filter(t => t.inv_id === id), closed = i.status === "closed";
+  const badge = closed ? `<span class="badge grey">Closed</span>` : i.matured ? `<span class="badge amber">Matured</span>` : `<span class="badge green">Active</span>`;
+  const ends = !i.matures_on ? null : i.auto_renew === "yes" ? "Renews" : "Matures";
+  ui.open(`${title(`${esc(i.name)}${i.private ? " 🔒" : ""} ${badge}`)}
+    <div class="hint">${[i.fd_number_now && `Number <b>${esc(i.fd_number_now)}</b>`, esc(i.institution), esc(i.holder), `<b>${esc(ui.moneyOf(i))}</b>`].filter(Boolean).join(" · ")}<br>
+      ${pct(i.rate_now)} a year, ${i.payout === "payout" ? "interest paid out to you" : METHOD_WORD[i.compounding] || ""} · started ${d8(i.start_date)} with ${inr(i.principal)}${closed && i.closed_date ? ` · closed ${d8(i.closed_date)}` : ""} ${tagHtml(i.tags)}</div>
+    ${ui.meta(i)}
+    ${i.ask_renewed ? `<div class="mc-ask"><b>This matured on ${d8(i.matures_on)}. Did the bank renew it?</b>
+      <div class="mc-sub">“Renewed” adds the interest and starts it again for the same length, every time it matures.</div>
+      <div class="b">${btn("renew_yes", "Yes, it was renewed", "primary")}${btn("renew_no", "No, it stopped")}</div></div>` : ""}
+    ${sums([[closed ? "Received" : `Value ${at(c.asof)}`, inr(i.value_today, 2)], ["Interest earned", inr(i.interest_earned, 2), "mc-pos"],
+      !closed && i.matures_on && [`${ends} ${d8(i.matures_on)}`, inr(i.maturity_value, 2)],
+      i.owed && ["Owed to the bank", inr(i.owed, 2), "mc-neg"], i.owed && !closed && ["Left for you", inr(i.value_today - i.owed, 2)]])}
+    ${i.notes ? `<p class="hint">${esc(i.notes)}</p>` : ""}
+    <div class="mc-h"><span>Money taken from it</span>${takes.length ? `<span class="r">${inr(takes.reduce((a, t) => a + t.amount, 0))}</span>` : ""}</div>
+    ${takes.length ? `<div class="mc-list">${takes.map(takeRow).join("")}</div>` : `<p class="hint">Nothing. Use “Take money” when you borrow against this deposit.</p>`}
+    ${i.renewal_list.length ? `<div class="mc-h"><span>Renewals</span><span class="r">${i.renewal_list.length}</span></div><div class="mc-list">${[...i.renewal_list].reverse().map(r =>
+      `<div ${tap(`data-ren="${r.n}" aria-label="Correct the renewal of ${d8(r.date)}"`)}><div class="m"><b>${d8(r.date)}</b>${r.fixed ? ` <span class="badge blue">corrected</span>` : ""}
+        <div class="mc-sub">until ${d8(r.until)} at ${pct(r.rate)}${r.fd_number ? ` · no. ${esc(r.fd_number)}` : ""}</div></div><div class="n"><b>${inr(r.amount, 2)}</b><div class="mc-sub">change</div></div></div>`).join("")}</div>` : ""}
+    ${foot(`${btn("edit", "Edit")}${ui.familyOn() ? btn("history", "History") : ""}${btn("cancel", "Done")}${closed ? "" : btn("take", "Take money", "primary grow")}`)}`,
+    async (fd, act) => {
+      if (act === "edit") return ui.editInv(i);
+      if (act === "history") return ui.history(i.id, `History: ${i.name}`, () => invDetail(id));
+      if (act === "take") return takeForm(i);
+      if (act === "renew_yes" || act === "renew_no") { await ui.api.renew(i.id, act === "renew_yes"); ui.toast("Saved"); return invDetail(id); }
+    },
+    f => { wire(f, "take", takeDetail); wire(f, "ren", n => renewForm(i, i.renewal_list.find(r => String(r.n) === n))); },
+    about(i, () => invDetail(id)));
+}
+const takeRow = t => `<div ${tap(`data-take="${esc(t.id)}"`)}><div class="m"><b>${inr(t.amount)}</b> on ${d8(t.date)} ${t.settled ? `<span class="badge grey">Paid back</span>` : ""}
+    <div class="mc-sub">${pct(t.rate)} a year${t.linked ? ` · ${inr(t.linked)} lent out` : ""}${t.note ? ` · ${esc(t.note)}` : ""}</div></div>
+    <div class="n">${t.settled ? `<b>${inr(t.paid)}</b><div class="mc-sub">paid in all</div>` : `<b>${inr(t.total_due)}</b><div class="mc-sub">to pay back</div>`}</div></div>`;
+
+function renewForm(i, r) {
+  let fix = {}; try { fix = (JSON.parse(i.renewals || "{}") || {})[r.n] || {}; } catch (e) { /* unreadable: show the calculated figures */ }
+  ui.open(`${title(`Renewal of ${d8(r.date)}`)}
+    <p class="hint">The app worked out <b>${inr(r.before, 2)}</b>. Type what the bank really used; leave a box empty to keep the app's figure. Later renewals follow from this one.</p>
+    <div class="${ui.grid}">
+      ${field("Amount renewed (₹)", inp("amount", fix.amount ?? "", `inputmode="decimal" placeholder="${r.before.toFixed(2)}"`), "full")}
+      ${field("If that differs, it is because of", sel("moved", [["0", "Tax, or the bank's own interest figure"], ["1", "Money I took out or added"]], fix.moved ? "1" : "0"), "full")}
+      ${field("Interest rate (% a year)", inp("rate", fix.rate ?? "", `inputmode="decimal" placeholder="${esc(r.rate)}"`))}
+      ${field("New FD number", inp("fd_number", fix.fd_number ?? "", `maxlength="60" autocomplete="off" placeholder="${esc(r.fd_number || "same as before")}"`))}
+    </div>${foot(`${btn("back", "Back")}${btn("save", "Save", "primary grow", "")}`)}`,
+    async (fd, act) => {
+      if (act === "save") { await ui.api.renewal(Object.assign(fd, {id: i.id, n: r.n})); ui.toast("Saved"); }
+      return invDetail(i.id);
+    }, null, about(i));
+}
+
+// ------------------------------------------------------------------ taking money
+/** Rough interest for a hint while typing (the real figure counts exact days). */
+const roughly = (p, rate, method, days) => { const n = PER_YEAR[method] ?? 1, t = days / 365;
+  return n ? p * (Math.pow(1 + rate / 100 / n, n * t) - 1) : p * rate / 100 * t; };
+function takeForm(i, t = null) {
+  const v = Object.assign({date: ui.today(), rate: i.take_rate_now, compounding: i.take_compounding_now}, t || {});
+  ui.open(`${title(t ? "Edit money taken" : `Take money from ${esc(i.name)}`)}
+    <p class="hint">It is worth <b>${inr(i.value_today, 2)}</b> today${i.owed ? `, and <b>${inr(i.owed, 2)}</b> is owed to the bank` : ""}. The deposit keeps earning its own interest.</p>
+    <div class="${ui.grid}">
+      ${field("Amount taken (₹)", inp("amount", v.amount, 'required inputmode="decimal" autocomplete="off"'))}
+      ${field("Date", inp("date", v.date, `type="date" required min="${esc(i.start_date)}" max="${ui.today()}"`))}
+      ${field("Bank's interest (% a year)", inp("rate", v.rate, 'required inputmode="decimal"'))}
+      ${field("Compounding", sel("compounding", METHODS, v.compounding))}
+      ${field("Expected return date (optional)", inp("due_date", v.due_date, 'type="date"'))}
+      ${field("Tags (optional)", inp("tags", v.tags, 'placeholder="shop, family" autocomplete="off"'))}
+      ${field("Note (optional)", inp("note", v.note, 'placeholder="what it is for" autocomplete="off"'), "full")}
+      <div class="full hint" data-out aria-live="polite"></div>
+    </div>${foot(`${btn("back", "Back")}${btn("save", t ? "Save" : "Take money", "primary grow", "")}`)}`,
+    async (fd, act) => {
+      if (act === "back") return t ? takeDetail(t.id) : invDetail(i.id);
+      const r = await ui.api.taking(Object.assign(fd, {id: t?.id, inv_id: i.id}));
+      ui.toast(t ? "Saved" : "Money taken"); return takeDetail(r);
+    },
+    f => { const upd = () => { const g = n => f.elements[n].value, p = +clean(g("amount")) || 0, r = +g("rate") || 0, m = g("compounding");
+      f.querySelector("[data-out]").innerHTML = p ? `Bank's interest: about <b>${inr(roughly(p, r, m, 30.4))}</b> after a month, <b>${inr(roughly(p, r, m, 365))}</b> after a year.` : ""; };
+      f.oninput = upd; upd(); }, about(i));
+}
+async function takeDetail(id) {
+  const [c, t] = await find("takings", id, "That entry is no longer here");
+  if (!t) return;
+  const i = c.investments.find(x => x.id === t.inv_id), links = c.links.filter(k => k.taking_id === id);
+  ui.open(`${title(`${inr(t.amount)} from ${esc(t.inv_name)} ${t.settled ? `<span class="badge grey">Paid back</span>` : `<span class="badge amber">To pay back</span>`}`)}
+    <div class="hint">Taken ${d8(t.date)} at ${pct(t.rate)} a year, ${METHOD_WORD[t.compounding] || ""}${t.due_date ? ` · you expected to return it by ${d8(t.due_date)}` : ""}${t.note ? `<br>${esc(t.note)}` : ""} ${tagHtml(t.tags)}</div>
+    ${ui.meta(t)}
+    ${sums([t.settled ? ["Paid back in all", inr(t.paid, 2)] : [`To pay back ${at(c.asof)}`, inr(t.total_due, 2), "mc-neg"], ["Bank's interest", inr(t.interest_accrued, 2)],
+      !t.settled && t.repaid && ["Still out", inr(t.outstanding, 2)],
+      [`Deposit earned on it`, inr(t.fd_earned, 2), "mc-pos"], [t.net_cost >= 0 ? "Real cost to you" : "Gain after the bank", inr(Math.abs(t.net_cost), 2)]])}
+    <p class="hint">Over ${t.days} day${t.days === 1 ? "" : "s"}. Real cost = the bank's interest minus what the same money earned in the deposit.</p>
+    ${t.settled ? "" : `<label class="mc-when"><span>If you pay back on</span><input type="date" data-when value="${esc(c.asof)}" min="${esc(t.date)}"><b data-owed aria-live="polite">${inr(t.total_due, 2)}</b></label>`}
+    <div class="mc-h"><span>Lent to</span>${t.linked ? `<span class="r">${inr(t.linked)}</span>` : ""}</div>
+    ${links.length ? `<div class="mc-list">${links.map(k => linkRow(k, "loan")).join("")}</div>` : ""}
+    ${t.unlinked > 0.5 ? `<p class="hint">${links.length ? `${inr(t.unlinked)} is not linked to any loan.` : "Not linked. If you lent this money to someone, link it to see your profit."}</p>` : ""}
+    ${t.unlinked > 0.5 ? btn("link", "Link to lending", "sm") : ""}
+    ${t.paybacks.length ? `<div class="mc-h"><span>Paid back</span><span class="r">${inr(t.paid, 2)}</span></div><div class="mc-list">${t.paybacks.map(p => `<div class="mc-row"><div class="m"><b>${inr(p.amount, 2)}</b> on ${d8(p.date)}
+      <div class="mc-sub">${inr(p.to_interest, 2)} interest + ${inr(p.to_principal, 2)} of the money${p.note ? ` · ${esc(p.note)}` : ""}</div></div>
+      <button type="button" class="mc-x" data-delback="${esc(p.id)}" aria-label="Delete this payment" title="Delete this payment">✕</button></div>`).join("")}</div>` : ""}
+    ${foot(`${btn("delete", "Delete", "danger")}${btn("edit", "Edit")}${btn("back", "Back")}${t.settled ? "" : btn("pay", "Pay back", "primary grow")}`)}`,
+    async (fd, act) => {
+      if (act === "back") return invDetail(t.inv_id);
+      if (act === "edit") return takeForm(i, t);
+      if (act === "pay") return payForm(i, t);
+      if (act === "link") return linkForm({t});
+      if (act === "delete") {
+        if (!confirm(`Delete this ${inr(t.amount)} taken on ${d8(t.date)}${t.paybacks.length || links.length ? ", with its payments and links" : ""}?`)) return;
+        await ui.api.del("takings", t.id); ui.toast("Deleted"); return invDetail(t.inv_id);
+      }
+    },
+    f => {
+      const when = f.querySelector("[data-when]"), out = f.querySelector("[data-owed]");
+      if (when) when.onchange = async () => { if (!when.value) return;
+        const day = when.value, x = (await ui.load(day)).takings.find(r => r.id === id); if (when.value === day) out.textContent = x ? inr(x.total_due, 2) : "not taken yet"; };
+      wireLinks(f, links, () => takeDetail(id));
+      wire(f, "delback", async pid => { if (!confirm("Delete this payment? What you owe is worked out again.")) return;
+        await ui.api.del("paybacks", pid); ui.toast("Deleted"); return takeDetail(id); });
+    }, about(i, () => takeDetail(id)));
+}
+function payForm(i, t) {
+  let typed = false;
+  ui.open(`${title("Pay back the bank")}
+    <p class="hint">${inr(t.amount)} taken from ${esc(t.inv_name)} on ${d8(t.date)}. Payments cover the interest first, then the money taken.</p>
+    <div class="${ui.grid}">
+      ${field("Pay back", sel("mode", [["all", "Everything"], ["part", "Part of it"]], "all"))}
+      ${field("Date", inp("date", ui.today(), `type="date" required min="${esc(t.date)}" max="${ui.today()}"`))}
+      ${field("Amount paid (₹)", inp("amount", t.total_due.toFixed(2), 'required inputmode="decimal" autocomplete="off"'), "full")}
+      ${field("Note (optional)", inp("note", "", 'autocomplete="off"'), "full")}
+      <div class="full hint" data-out aria-live="polite"></div>
+    </div>${foot(`${btn("back", "Back")}${btn("save", "Save payment", "primary grow", "")}`)}`,
+    async (fd, act) => {
+      if (act === "save") { await ui.api.payback(Object.assign(fd, {taking_id: t.id})); ui.toast("Payment saved"); }
+      return takeDetail(t.id);
+    },
+    f => {
+      const el = f.elements, out = f.querySelector("[data-out]");
+      const upd = async () => {
+        const day = el.date.value; if (!day) return;
+        const x = (await ui.load(day)).takings.find(r => r.id === t.id);
+        if (!x || el.date.value !== day || !out.isConnected) return;
+        const all = el.mode.value === "all";
+        if (!typed) el.amount.value = all ? x.total_due.toFixed(2) : "";
+        out.innerHTML = `Owed on ${d8(day)}: <b>${inr(x.total_due, 2)}</b> (${inr(x.outstanding, 2)} + ${inr(x.interest_due, 2)} interest).${all ? " If the bank took a different amount, type what it really took." : ""}`;
+      };
+      el.amount.oninput = () => { typed = true; };
+      el.date.onchange = upd; el.mode.onchange = () => { typed = false; upd(); }; upd();
+    }, about(i));
+}
+
+// ------------------------------------------------------------------ links between money taken and loans
+/** One link. side "loan": shown inside money taken (names the borrower); side "fd": shown inside a loan (names the deposit). */
+const linkRow = (k, side) => `<div class="mc-row"><div class="m mc-tap" role="button" tabindex="0" data-go="${esc(side === "loan" ? k.loan_id : k.taking_id)}">
+    <b>${side === "loan" ? esc(k.borrower) : fdName(k)}</b>${side === "loan" && k.loan_status === "closed" ? ` <span class="badge grey">Closed</span>` : ""}
+    <div class="mc-sub">${inr(k.amount)} ${side === "loan" ? `lent at ${pct(k.loan_rate)} a year` : `taken at ${pct(k.rate)} a year${fdNo(k) ? ` · ${esc(fdNo(k))}` : ""}`} · earns ${inr(k.lend_interest)}, bank takes ${inr(k.bank_interest)}</div></div>
+    <div class="n"><b>${signed(k.profit)}</b><div class="mc-sub">profit so far</div></div>
+    <button type="button" class="${ui.btn} sm" data-relink="${esc(k.id)}" aria-label="Change the linked amount">Edit</button></div>`;
+function wireLinks(f, links, back, go = ui.openLoan) {
+  wire(f, "go", go);
+  wire(f, "relink", id => linkForm({link: links.find(k => k.id === id), back}));
+}
+async function linkForm({t = null, loan = null, link = null, back = null}) {
+  const c = await ui.load();
+  if (link) { t = c.takings.find(x => x.id === link.taking_id); loan = c.loans.find(x => x.id === link.loan_id); }
+  back = back || (() => t ? takeDetail(t.id) : ui.openLoan(loan.id));
+  const joined = (a, b) => c.links.some(k => k.taking_id === a && k.loan_id === b), left = x => x.lent - x.linked;
+  const rowsT = link ? [t] : t ? [t] : c.takings.filter(x => x.unlinked > 0.5 && !joined(x.id, loan.id)).sort((a, b) => a.settled - b.settled);
+  const rowsL = link ? [loan] : loan ? [c.loans.find(x => x.id === loan.id)] : c.loans.filter(x => left(x) > 0.5 && !joined(t.id, x.id)).sort((a, b) => (a.status === "closed") - (b.status === "closed"));
+  const most = (a, b) => a && b ? Math.max(0, Math.min(link ? a.unlinked + link.amount : a.unlinked, link ? left(b) + link.amount : left(b))) : 0;
+  const inv = t && c.investments.find(x => x.id === t.inv_id);
+  ui.open(`${title(link ? "Change this link" : "Link money taken to lending")}
+    <p class="hint">Say how much of the money taken from a deposit went into a loan. One loan can use several deposits, and one deposit can go to several people.</p>
+    <div class="${ui.grid}">
+      ${field("Money taken", sel("taking_id", rowsT.map(x => [x.id, `${x.inv_name}: ${inr(x.amount)} on ${d8(x.date)}`]), t?.id), "full")}
+      ${rowsL.length ? field("Lent to", sel("loan_id", rowsL.map(x => [x.id, `${x.borrower}: ${inr(x.lent)} on ${d8(x.start_date)}${x.status === "closed" ? " (closed)" : ""}`]), loan?.id), "full") : `<p class="full hint">There is no loan left to link. Lend the money first.</p>`}
+      ${rowsL.length ? field("Amount that went into it (₹)", inp("amount", link ? link.amount : "", 'required inputmode="decimal" autocomplete="off"'), "full") : ""}
+      <div class="full hint" data-out aria-live="polite"></div>
+    </div>${foot(`${link ? btn("unlink", "Remove link", "danger") : ""}${btn("back", "Back")}${t && !link ? btn("new", "Lend to someone new") : ""}${rowsL.length && rowsT.length ? btn("save", "Save", "primary grow", "") : ""}`)}`,
+    async (fd, act) => {
+      if (act === "new") return ui.newLoan({principal: t.unlinked, start_date: t.date}, async id => { await ui.api.link({taking_id: t.id, loan_id: id, amount: Math.min(t.unlinked, (await ui.load()).loans.find(x => x.id === id)?.lent || 0)});
+        ui.toast("Lent and linked"); return takeDetail(t.id); });
+      if (act === "unlink") { if (!confirm("Remove this link? The loan and the money taken stay as they are.")) return; await ui.api.del("links", link.id); ui.toast("Link removed"); }
+      if (act === "save") { await ui.api.link({id: link?.id, taking_id: fd.taking_id, loan_id: fd.loan_id, amount: clean(fd.amount)}); ui.toast("Linked"); }
+      return back();
+    },
+    f => {
+      const el = f.elements; let typed = !!link;
+      const upd = () => {
+        if (!el.loan_id || !el.taking_id.value) { if (!rowsT.length) f.querySelector("[data-out]").textContent = "All money taken is already linked."; return; }
+        const from = rowsT.find(x => x.id === el.taking_id.value), to = rowsL.find(x => x.id === el.loan_id.value), m = most(from, to);
+        if (!typed) el.amount.value = m ? String(Math.round(m * 100) / 100) : "";
+        f.querySelector("[data-out]").textContent = `You can link up to ${inr(m, m % 1 ? 2 : 0)}.${from && to && to.start_date < from.date ? " This loan began before the money was taken; the interest from those days counts as your profit too." : ""}`;
+      };
+      if (el.amount) el.amount.oninput = () => { typed = true; };
+      el.taking_id.onchange = upd; if (el.loan_id) el.loan_id.onchange = () => { if (!link) typed = false; upd(); }; upd();
+    }, loan && !t ? {table: "loans", id: loan.id, label: `Loan to ${loan.borrower}`} : inv ? about(inv) : null);
+}
+/** The part of a loan's window about money taken from deposits. Nothing when there is nothing to link. */
+function loanPart(det) {
+  const l = det.loan, links = det.links || [];
+  if (!links.length && !(det.can_link && l.lent - l.linked > 0.5)) return "";
+  return `<div class="mc-h"><span>Money from your investments</span>${links.length ? `<span class="r">${inr(l.linked)}</span>` : ""}</div>
+    ${links.length ? `<div class="mc-list">${links.map(k => linkRow(k, "fd")).join("")}</div>
+      ${sums([["Interest from this loan", inr(l.interest_accrued, 2)], ["Bank's interest", inr(l.bank_interest, 2)], ["Your profit so far", signed(l.profit, 2)], ["Profit received", signed(l.profit_received, 2)]])}
+      <p class="hint">Profit received = interest the borrower has paid minus interest you have paid the bank.</p>` : `<p class="hint">If this money came from one of your deposits, link it to see your profit.</p>`}
+    ${det.can_link && l.lent - l.linked > 0.5 ? `<button type="button" class="${ui.btn} sm" data-addlink="1">Link money from an investment</button>` : ""}`;
+}
+function wireLoanPart(f, det, back) {
+  wireLinks(f, det.links || [], back, takeDetail);
+  wire(f, "addlink", () => linkForm({loan: det.loan, back}));
+}
+
+// ================================================================== SUMMARY PAGE
+const st = {owner: "", bank: "", borrower: "", tag: "", period: "12m", mode: "earned", all: false};
+/** What the chosen filters keep. Each one also keeps what is connected to a match (a bank's deposits, the money taken
+ *  from them and the loans it went into), so a chain is never cut in half. Person means exactly that person's entries. */
+function filtered(d) {
+  const ids = a => new Set(a.map(x => x.id)), T = d.takings, L = d.loans, I = d.investments;
+  let keepI = ids(I), keepT = ids(T), keepL = ids(L);
+  const narrow = (i, t, l) => { const and = (a, b) => new Set([...a].filter(x => b.has(x))); keepI = and(keepI, i); keepT = and(keepT, t); keepL = and(keepL, l); };
+  const toLoans = t => d.links.filter(k => t.has(k.taking_id)).map(k => k.loan_id), toTakes = l => d.links.filter(k => l.has(k.loan_id)).map(k => k.taking_id);
+  if (st.owner) narrow(ids(I.filter(x => ui.ownerOf(x) === st.owner)), ids(T.filter(x => ui.ownerOf(x) === st.owner)), ids(L.filter(x => ui.ownerOf(x) === st.owner)));
+  if (st.bank) { const i = ids(I.filter(x => bankOf(x) === st.bank)), t = ids(T.filter(x => i.has(x.inv_id))); narrow(i, t, new Set(toLoans(t))); }
+  if (st.borrower) { const l = ids(L.filter(x => x.borrower === st.borrower)), t = new Set(toTakes(l)); narrow(new Set(T.filter(x => t.has(x.id)).map(x => x.inv_id)), t, l); }
+  if (st.tag) {
+    const has = x => tagsOf(x.tags).includes(st.tag), i = ids(I.filter(has)), l = ids(L.filter(has));
+    const t = new Set([...T.filter(x => has(x) || i.has(x.inv_id)).map(x => x.id), ...toTakes(l)]);
+    narrow(new Set([...i, ...T.filter(x => t.has(x.id)).map(x => x.inv_id)]), t, new Set([...l, ...toLoans(t)]));
+  }
+  return {asof: d.asof, investments: I.filter(x => keepI.has(x.id)), takings: T.filter(x => keepT.has(x.id)), loans: L.filter(x => keepL.has(x.id)),
+    links: d.links.filter(k => keepT.has(k.taking_id) && keepL.has(k.loan_id))};
+}
+const total = (a, f) => a.reduce((s, x) => s + (typeof f === "string" ? x[f] : f(x)), 0);
+function figures(v) {
+  const inv = v.investments.filter(i => i.status !== "closed"), open = v.loans.filter(l => l.status !== "closed");
+  const r = {inv: total(inv, "value_today"), lent: total(open, "outstanding"), due: total(open, l => Math.max(0, l.interest_due)), owed: total(v.takings, "total_due"), live: inv, open};
+  r.net = r.inv + r.lent + r.due - r.owed;
+  return r;
+}
+const monthName = (k, long) => { if (k.length === 4) return k; const x = new Date(k + "-01T00:00:00");
+  return long ? x.toLocaleDateString("en-IN", {month: "long", year: "numeric"}) : `${x.toLocaleDateString("en-IN", {month: "short"}).slice(0, 3)} ’${k.slice(2, 4)}`; };
+/** Rows {k, fd, lend, bank, net} for the chosen period: months, or years for "All years". */
+function earnings(v, period = st.period, mode = st.mode) {
+  const got = mode === "got", rows = {}, add = (src, key) => Object.entries(src || {}).forEach(([m, x]) => { const k = period === "all" ? m.slice(0, 4) : m; (rows[k] = rows[k] || {k, fd: 0, lend: 0, bank: 0})[key] += x; });
+  v.investments.forEach(i => add(got ? i.got_by_month : i.by_month, "fd"));
+  v.loans.forEach(l => add(got ? l.interest_by_month : l.by_month, "lend"));
+  v.takings.forEach(t => add(got ? t.paid_by_month : t.by_month, "bank"));
+  let keys = Object.keys(rows).sort();
+  if (period !== "all") {
+    const y = period === "12m" ? null : period, end = new Date(v.asof.slice(0, 7) + "-01T00:00:00");
+    keys = y ? Array.from({length: 12}, (_, m) => `${y}-${String(m + 1).padStart(2, "0")}`).filter(k => k <= v.asof.slice(0, 7))
+      : Array.from({length: 12}, (_, m) => { const x = new Date(end.getFullYear(), end.getMonth() - 11 + m, 1); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`; });
+  }
+  return keys.map(k => { const r = rows[k] || {k, fd: 0, lend: 0, bank: 0}; return Object.assign(r, {net: r.fd + r.lend - r.bank}); });
+}
+function niceTop(max) { if (max <= 0) return 1; const p = 10 ** Math.floor(Math.log10(max)); for (const m of [1, 1.5, 2, 3, 4, 5, 7.5, 10]) if (m * p >= max) return m * p; return 10 * p; }
+/** Bars up: what deposits and loans earned, stacked. Bars down: the bank's interest. */
+function chart(el, rows) {
+  if (!rows.some(r => r.fd || r.lend || r.bank)) { el.innerHTML = `<p class="hint">Nothing in this period.</p>`; return; }
+  const W = Math.max(260, Math.round(el.clientWidth || 340)), L = 42, R = 4, T = 8, B = 22;
+  const up = niceTop(Math.max(...rows.map(r => Math.max(0, r.fd) + Math.max(0, r.lend)))), hasDown = rows.some(r => r.bank > 0), down = hasDown ? Math.max(...rows.map(r => r.bank)) * 1.08 : 0;
+  const H = 190, ph = H - T - B, y = v => T + ph * (up - v) / (up + down), bw = (W - L - R) / rows.length, w = Math.min(24, Math.max(4, bw * .62)), every = Math.ceil(rows.length / Math.max(3, Math.floor((W - L) / 46)));
+  const bar = (x, a, b, color, round) => { const top = Math.min(a, b), h = Math.abs(a - b); if (h < .5) return ""; const q = Math.min(4, h, w / 2);  // the data end is rounded
+    return round > 0 ? `<path d="M${x},${top + h}V${top + q}Q${x},${top} ${x + q},${top}H${x + w - q}Q${x + w},${top} ${x + w},${top + q}V${top + h}Z" fill="${color}"/>`
+      : round < 0 ? `<path d="M${x},${top}V${top + h - q}Q${x},${top + h} ${x + q},${top + h}H${x + w - q}Q${x + w},${top + h} ${x + w},${top + h - q}V${top}Z" fill="${color}"/>` : `<rect x="${x}" y="${top}" width="${w}" height="${h}" fill="${color}"/>`; };
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Interest by ${st.period === "all" ? "year" : "month"}; the table below has the same numbers">`;
+  [up, up / 2, 0].forEach(v => { s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(${v ? "--grid" : "--axis"})"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${ui.short(v)}</text>`; });
+  rows.forEach((r, n) => {
+    const x = L + n * bw + (bw - w) / 2, fd = Math.max(0, r.fd), lend = Math.max(0, r.lend), gap = fd && lend ? 2 : 0;
+    s += `<g><title>${esc(monthName(r.k, true))}: deposits ${inr(r.fd)}, lending ${inr(r.lend)}, bank −${inr(r.bank)}, yours ${inr(r.net)}</title>`
+      + bar(x, y(0), y(fd), C_FD, lend ? 0 : 1) + bar(x, y(fd) - gap, Math.min(y(fd) - gap, y(fd + lend)), C_LEND, 1) + (r.bank > 0 ? bar(x, y(0) + 1, y(-r.bank), C_BANK, -1) : "")
+      + `<rect x="${L + n * bw}" y="${T}" width="${bw}" height="${ph}" fill="transparent"/></g>`;
+    if (n % every === 0) s += `<text x="${L + n * bw + bw / 2}" y="${H - 5}" text-anchor="middle">${esc(st.period === "all" ? r.k : new Date(r.k + "-01T00:00:00").toLocaleDateString("en-IN", {month: "short"}))}</text>`;
+  });
+  el.innerHTML = s + "</svg>";
+}
+/** Dates ahead (and anything past that is still open), soonest first. A plain list, no alerts. */
+function coming(v, f) {
+  const out = [];
+  f.live.forEach(i => { if (i.matures_on) out.push({date: i.matures_on, inv: i.id, what: `${i.name} ${i.matured ? "matured" : i.auto_renew === "yes" ? "renews" : "matures"}`, sub: i.owed ? `${inr(i.owed)} owed to the bank on it` : i.institution, amount: i.maturity_value}); });
+  f.open.forEach(l => { if (l.due_date) out.push({date: l.due_date, loan: l.id, what: `${l.borrower} ${l.due_date < v.asof ? "was to return the money" : "returns the money"}`, sub: `to collect ${at(v.asof)}`, amount: l.total_due}); });
+  v.takings.forEach(t => { if (!t.settled && t.due_date) out.push({date: t.due_date, take: t.id, what: `Pay back ${t.inv_name}`, sub: `to pay back ${at(v.asof)}`, amount: t.total_due}); });
+  return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+function flow(v) {
+  const block = (i, takes) => `<div class="mc-fd"><div ${tap(`data-inv="${esc(i.id)}"`)}><div class="m"><i class="mc-dot" style="background:${C_FD}"></i><b>${fdName(i)}</b>
+      <div class="mc-sub">${esc([fdNo(i), i.institution, `earns ${pct(i.rate_now)}`].filter(Boolean).join(" · "))}</div></div><div class="n"><b>${inr(i.value_today)}</b><div class="mc-sub">${i.status === "closed" ? "closed" : `value ${at(v.asof)}`}</div></div></div>
+    <div class="mc-br">${takes.map(t => { const ks = v.links.filter(k => k.taking_id === t.id);
+      return `<div ${tap(`data-take="${esc(t.id)}"`)}><div class="m"><i class="mc-dot" style="background:${C_BANK}"></i>Took <b>${inr(t.amount)}</b> at ${pct(t.rate)}<div class="mc-sub">${d8(t.date)}${t.note ? ` · ${esc(t.note)}` : ""}</div></div>
+          <div class="n"><b>${inr(t.settled ? t.paid : t.total_due)}</b><div class="mc-sub">${t.settled ? "paid back" : "to pay back"}</div></div></div>
+        ${ks.length ? `<div class="mc-br">${ks.map(k => `<div ${tap(`data-loan="${esc(k.loan_id)}"`)}><div class="m"><i class="mc-dot" style="background:${C_LEND}"></i><b>${esc(k.borrower)}</b> got ${inr(k.amount)} at ${pct(k.loan_rate)}
+          ${k.loan_status === "closed" ? `<div class="mc-sub">closed</div>` : ""}</div><div class="n"><b>${signed(k.profit)}</b><div class="mc-sub">profit so far</div></div></div>`).join("")}</div>` : ""}`; }).join("")}</div></div>`;
+  const part = settled => v.investments.map(i => [i, v.takings.filter(t => t.inv_id === i.id && t.settled === settled)]).filter(x => x[1].length).map(x => block(...x)).join("");
+  const now = part(false), past = part(true), own = v.loans.filter(l => l.status !== "closed" && !l.link_count), idle = v.investments.filter(i => i.status !== "closed" && !i.taken_open);
+  return `${now || `<p class="hint">No money is taken from a deposit right now. Open an investment and use “Take money”.</p>`}
+    ${past ? `<details><summary>Already paid back</summary>${past}</details>` : ""}
+    ${own.length || idle.length ? `<p class="hint">Not connected: ${[own.length && `${own.length} loan${own.length > 1 ? "s" : ""} from your own money (${inr(total(own, "total_due"))})`, idle.length && `${idle.length} investment${idle.length > 1 ? "s" : ""} with nothing taken (${inr(total(idle, "value_today"))})`].filter(Boolean).join(", ")}.</p>` : ""}`;
+}
+function renderSummary(el, d) {
+  // A filter whose value no longer exists (renamed, deleted, made private) is dropped.
+  const opts = {owner: uniq([...d.investments, ...d.loans].map(ui.ownerOf)), bank: uniq(d.investments.map(bankOf)), borrower: uniq(d.loans.map(l => l.borrower)),
+    tag: uniq([...d.investments, ...d.loans, ...d.takings].flatMap(x => tagsOf(x.tags)))};
+  Object.keys(opts).forEach(k => { if (st[k] && !opts[k].includes(st[k])) st[k] = ""; });
+  if (!d.investments.length && !d.loans.length) { el.innerHTML = `<div class="empty"><b>Nothing to add up yet</b>Add an investment or a loan and your total appears here.</div>`; return; }
+  const v = filtered(d), f = figures(v), on = st.owner || st.bank || st.borrower || st.tag;
+  const years = uniq([...v.investments.flatMap(i => Object.keys(i.by_month)), ...v.loans.flatMap(l => Object.keys(l.by_month))].map(m => m.slice(0, 4))).reverse();
+  if (!["12m", "all"].includes(st.period) && !years.includes(st.period)) st.period = "12m";
+  const rows = earnings(v), sum = k => total(rows, k);
+  const out = v.takings.filter(t => !t.settled), took = total(out, "amount"), linked = total(out, t => Math.min(t.amount, t.linked));
+  const profit = v.loans.filter(l => l.link_count), next = coming(v, f), shown = st.all ? next : next.slice(0, 8);
+  const filter = (k, label) => `<select data-f="${k}" aria-label="${label}"><option value="">${label}</option>${opts[k].map(o => `<option${o === st[k] ? " selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+  el.innerHTML = `<div class="mc-filters">${filter("owner", "Everyone's money")}${filter("bank", "All banks")}${filter("borrower", "All borrowers")}${opts.tag.length ? filter("tag", "All tags") : ""}</div>
+  <div class="mc-page">
+    <section class="mc-hero w"><div class="l">${on ? "Total for this filter" : "Your money after paying the bank"}${d.asof === ui.today() ? "" : `, ${at(d.asof)}`}</div><div class="v">${inr(f.net)}</div>
+      <div class="mc-eq"><div><span>Investments</span><b>+ ${inr(f.inv)}</b></div><div><span>Lent, still with borrowers</span><b>+ ${inr(f.lent)}</b></div>
+        <div><span>Interest borrowers owe you</span><b>+ ${inr(f.due)}</b></div><div><span>Owed to the bank</span><b>− ${inr(f.owed)}</b></div></div></section>
+    ${on && (st.bank || st.borrower || st.tag) ? `<p class="hint w" style="margin:-4px 4px 0">A filter also keeps what is connected to it, and counts those deposits and loans in full.</p>` : ""}
+    <section class="card"><h2>How your money is connected</h2><p class="hint">Deposit, then money taken from it, then who it was lent to. Tap any line to open it.</p>${flow(v)}</section>
+    <section class="card"><h2>Interest by ${st.period === "all" ? "year" : "month"}</h2>
+      <div class="mc-ctl"><div class="mc-seg" role="group" aria-label="What to count">${[["earned", "Earned"], ["got", "Received"]].map(([k, l]) => `<span role="button" tabindex="0" data-mode="${k}" aria-pressed="${st.mode === k}">${l}</span>`).join("")}</div>
+        <select class="mc-per" data-per aria-label="Period"><option value="12m">Last 12 months</option>${years.map(y => `<option value="${y}"${st.period === y ? " selected" : ""}>${y}</option>`).join("")}<option value="all"${st.period === "all" ? " selected" : ""}>All years</option></select></div>
+      <div class="mc-leg"><span><i style="background:${C_FD}"></i>Deposits</span><span><i style="background:${C_LEND}"></i>Lending</span><span><i style="background:${C_BANK}"></i>Bank's interest</span></div>
+      <div class="mc-chart" data-chart></div>
+      <div class="mc-scroll"><table><thead><tr><th>${st.period === "all" ? "Year" : "Month"}</th><th>Deposits</th><th>Lending</th><th>Bank</th><th>Yours</th></tr></thead>
+        <tbody>${[...rows].reverse().filter(r => r.fd || r.lend || r.bank).map(r => `<tr><td>${esc(monthName(r.k))}</td><td>${inr(r.fd)}</td><td>${inr(r.lend)}</td><td>${r.bank ? "−" + inr(r.bank) : "–"}</td><td><b>${minus(r.net)}</b></td></tr>`).join("") || `<tr><td colspan="5">Nothing in this period</td></tr>`}</tbody>
+        <tfoot><tr><td>Total</td><td>${inr(sum("fd"))}</td><td>${inr(sum("lend"))}</td><td>${sum("bank") ? "−" + inr(sum("bank")) : "–"}</td><td>${minus(sum("net"))}</td></tr></tfoot></table></div>
+      <p class="hint">${st.mode === "earned" ? "Earned counts interest as it builds up, received or not." : "Received counts money that reached you: interest borrowers paid, interest paid out by the bank, and deposits you closed, minus interest you paid the bank."}</p>
+      <div class="mc-h"><span>Not received yet</span></div><div class="mc-list">
+        <div class="mc-row"><div class="m">Borrowers owe you</div><div class="n"><b>${inr(f.due)}</b></div></div>
+        <div class="mc-row"><div class="m">Interest inside your deposits</div><div class="n"><b>${inr(total(f.live, i => i.payout === "payout" ? 0 : i.interest_earned))}</b></div></div>
+        <div class="mc-row"><div class="m">You owe the bank in interest</div><div class="n"><b>${total(out, "interest_due") > .5 ? "−" : ""}${inr(total(out, "interest_due"))}</b></div></div></div></section>
+    ${took ? `<section class="card"><h2>Where the money you took is</h2><div class="mc-bar" role="img" aria-label="${inr(linked)} lent out, ${inr(took - linked)} not linked">${linked ? `<i style="flex:${linked};background:${C_LEND}"></i>` : ""}${took - linked > .5 ? `<i style="flex:${took - linked};background:${C_REST}"></i>` : ""}</div>
+      <div class="mc-leg"><span><i style="background:${C_LEND}"></i>Lent out <b>${inr(linked)}</b></span><span><i style="background:${C_REST}"></i>Not linked to a loan <b>${inr(took - linked)}</b></span></div>
+      <p class="hint">Of ${inr(took)} taken and not fully paid back.</p></section>` : ""}
+    ${profit.length ? `<section class="card"><h2>Profit on loans made with the bank's money</h2><div class="mc-list">${profit.map(l => `<div ${tap(`data-loan="${esc(l.id)}"`)}><div class="m"><b>${esc(l.borrower)}</b>
+        <div class="mc-sub">pays ${inr(l.interest_accrued)}, bank takes ${inr(l.bank_interest)}</div></div><div class="n"><b>${signed(l.profit)}</b><div class="mc-sub">received ${signed(l.profit_received)}</div></div></div>`).join("")}
+      ${profit.length > 1 ? `<div class="mc-row"><div class="m"><b>Total</b></div><div class="n"><b>${signed(total(profit, "profit"))}</b><div class="mc-sub">received ${signed(total(profit, "profit_received"))}</div></div></div>` : ""}</div>
+      <p class="hint">Profit is what each loan has earned so far. Received is what has actually been paid, on both sides.</p></section>` : ""}
+    <section class="card"><h2>Coming up</h2>${next.length ? `<div class="mc-list">${shown.map(e => `<div ${tap(e.inv ? `data-inv="${esc(e.inv)}"` : e.loan ? `data-loan="${esc(e.loan)}"` : `data-take="${esc(e.take)}"`)}><div class="m"><b>${esc(e.what)}</b>
+        <div class="mc-sub">${d8(e.date)}</div></div><div class="n"><b>${inr(e.amount)}</b><div class="mc-sub">${esc(e.sub || "")}</div></div></div>`).join("")}</div>${next.length > shown.length ? `<p><button type="button" class="${ui.btn} sm" data-more="1">Show all ${next.length}</button></p>` : ""}`
+      : `<p class="hint">No dates ahead.</p>`}</section>
+  </div>`;
+  const again = () => renderSummary(el, d);
+  el.querySelectorAll("[data-f]").forEach(x => x.onchange = () => { st[x.dataset.f] = x.value; again(); });
+  el.querySelector("[data-per]").onchange = e => { st.period = e.target.value; again(); };
+  wire(el, "mode", m => { st.mode = m; again(); el.querySelector(`[data-mode="${m}"]`).focus(); });
+  wire(el, "more", () => { st.all = true; again(); });
+  wire(el, "inv", invDetail); wire(el, "take", takeDetail); wire(el, "loan", ui.openLoan);
+  chart(el.querySelector("[data-chart]"), rows);
+}
+return {invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, earnings, coming, st}};
+};
+})(typeof window !== "undefined" ? window : globalThis);

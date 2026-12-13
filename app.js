@@ -1,4 +1,4 @@
-/* Money Manager – phone app UI (Lending, Investments, Family, More). Logic lives in core.js. */
+/* Money Manager – phone app UI (Lending, Investments, Family, More; the Summary page is in connect.js). Logic lives in core.js. */
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
@@ -11,7 +11,7 @@ const d8 = s => s ? new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: 
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.5.1";
+const APP_VERSION = "1.6.0";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -22,6 +22,7 @@ const S = {
   fe: {range: "month", from: "", to: "", q: "", cat: "", acct: "", kind: "", min: "", shown: 150},
 };
 const asof = () => S.asof || today();
+const notPast = () => asof() > today() ? asof() : today();  // Summary and the money-taken windows look at today or ahead
 const myName = () => S.store.cfg.my_name || "Me";
 const familyOn = () => !!(S.store && S.store.cfg.family_url && S.store.cfg.family_token);  // S.store is null until loaded
 const members = () => (S.store.cfg.family_members || []);
@@ -34,7 +35,7 @@ function toast(msg, ms = 2800) { const t = $("toast"); t.textContent = msg; t.cl
 let sheetSubmit = null, sheetFor = null, sheetNext = null;  // which loan/investment the open sheet is about (set via sheetNext before openSheet)
 function openSheet(html, onSubmit, onReady) {
   const d = $("sheet"), f = $("sheetForm");
-  f.innerHTML = html; sheetSubmit = onSubmit; sheetFor = sheetNext; sheetNext = null;
+  f.innerHTML = html; sheetSubmit = onSubmit; f.oninput = null; sheetFor = sheetNext; sheetNext = null;
   f.scrollTop = 0;
   // A dialog focuses its first control when it opens, and on iPhone a focused list opens its
   // picker at once. Point the opening focus at the title instead, so nothing opens until tapped.
@@ -79,7 +80,7 @@ async function commit(fn, okMsg) {
 let syncTimer = null;
 function scheduleSync(ms = 2500) { if (!familyOn()) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, ms); }
 // A fingerprint of the shared data, to tell after a sync whether anything on screen must change.
-const dataSig = () => JSON.stringify([S.store.data.loans, S.store.data.investments, S.store.data.payments]);
+const dataSig = () => JSON.stringify(Object.keys(MM.TABLES).map(t => S.store.data[t]));
 async function syncNow() {
   if (!familyOn() || S.syncing) return;
   S.syncing = true; renderPill();
@@ -159,16 +160,16 @@ const kpis = (list, pick = "") => `<div class="kpis">${list.map(([l, v, s, c, k]
   ? ` data-k="${k}" role="button" tabindex="0" aria-pressed="${k === pick}"` : ""}><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("")}</div>`;
 
 // ------------------------------------------------------------------ navigation
-const TITLES = {expenses: "Expenses", lending: "Lending", investments: "Investments", family: "Family", more: "More"};
+const TITLES = {expenses: "Expenses", lending: "Lending", investments: "Investments", summary: "Summary", more: "More", family: "Family"};
 function go(v) { S.view = v; history.replaceState(null, "", "#" + v); window.scrollTo(0, 0); render(); }
 $("tabs").onclick = e => { const b = e.target.closest("button"); if (b) go(b.dataset.v); };
 $("fab").onclick = () => S.view === "investments" ? invSheet() : loanSheet();
 function render() {
   if (!S.store) return;
-  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.v === S.view));
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.v === (S.view === "family" ? "more" : S.view)));  // Family opens from More
   $("title").textContent = TITLES[S.view];
   $("fab").classList.toggle("hidden", !["lending", "investments"].includes(S.view));
-  ({expenses: renderExpenses, lending: renderLending, investments: renderInvestments, family: renderFamily, more: renderMore})[S.view]();
+  ({expenses: renderExpenses, lending: renderLending, investments: renderInvestments, summary: () => MC.renderSummary($("view"), S.store.summary(notPast())), family: renderFamily, more: renderMore})[S.view]();
   renderPill();
 }
 
@@ -677,7 +678,7 @@ function renderLending() {
       <div><div class="ctitle">Interest received per month</div><div id="lCol"></div></div>
       <div><div class="ctitle">To collect, by middleman</div><div id="lDonut"></div></div></div></details>` : ""}
     <div id="lList">${rows.map(loanCard).join("") || (all.length ? `<div class="empty"><b>No loans match</b>Change the filters or Open/Closed.</div>`
-      : `<div class="empty"><b>No loans yet</b>Tap <b>+</b> to record money you have given on interest.${familyOn() ? "" : "<br><br>To share with family, open the Family tab."}</div>`)}</div>`;
+      : `<div class="empty"><b>No loans yet</b>Tap <b>+</b> to record money you have given on interest.${familyOn() ? "" : "<br><br>To share with family, open More → Family."}</div>`)}</div>`;
   if (all.length) {
     columns($("lCol"), months.map(k => { const d = new Date(k + "-01T00:00:00");
       return {label: d.toLocaleDateString("en-IN", {month: "narrow"}), title: d.toLocaleDateString("en-IN", {month: "long", year: "numeric"}),
@@ -730,8 +731,8 @@ function metaLine(r) {
   const when = r.updated_at ? new Date(r.updated_at).toLocaleString("en-IN", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "";
   return `<div class="hint">Added by <b>${esc(r.created_by)}</b>${r.updated_by && when ? ` · changed by <b>${esc(r.updated_by)}</b>, ${esc(when)}` : ""}${r.dirty ? ` · <span class="badge amber">not uploaded yet</span>` : ""}</div>`;
 }
-function loanSheet(l = null) {
-  const v = Object.assign({rate_unit: "month", start_date: today()}, l || {}), rows = S.store.listLoans(asof());
+function loanSheet(l = null, prefill = {}, after = null) {
+  const v = Object.assign({rate_unit: "month", start_date: today()}, l || {}, prefill), rows = S.store.listLoans(asof());
   if (l) sheetNext = {table: "loans", id: l.id, label: `Loan to ${l.borrower}`};
   openSheet(`<h2>${l ? "Edit loan" : "Lend money"}</h2><div class="fields">
     ${field("Given to (borrower)", inp("borrower", v.borrower, 'required list="dlB" autocomplete="off"'), "full")}
@@ -746,11 +747,11 @@ function loanSheet(l = null) {
     <div class="err"></div><div class="acts"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="save" class="btn primary grow">${l ? "Save" : "Add loan"}</button></div>`,
     async fd => {
       const id = await commit(() => S.store.saveLoan(Object.assign(fd, {id: l?.id, private: fd.private ? 1 : 0})), l ? "Saved" : "Loan added");
-      l ? loanDetail(id) : closeSheet();
+      after ? await after(id) : l ? loanDetail(id) : closeSheet();
     },
     f => { const upd = () => { const p = +String(f.elements.principal.value).replace(/,/g, "") || 0, r = +f.elements.rate.value || 0, m = f.elements.rate_unit.value === "month";
       $("lp").innerHTML = p && r ? `Interest <b>${inr(p * r / 100 * (m ? 1 : 1 / 12), 2)} a month</b> · ${inr(p * r / 100 * (m ? 12 : 1))} a year (${pct((r * (m ? 12 : 1)).toFixed(2))} yearly)` : ""; };
-      f.addEventListener("input", upd); upd(); });
+      f.oninput = upd; upd(); });
 }
 function loanDetail(id) {
   let det; try { det = S.store.loanDetail(id, asof()); } catch (e) { closeSheet(); return toast(e.message); }
@@ -770,6 +771,7 @@ function loanDetail(id) {
     ${closed ? "" : `<div class="acts" style="margin-top:0"><button value="interest" class="btn primary grow" formnovalidate>+ Interest received</button><button value="repayment" class="btn grow" formnovalidate>Money returned</button></div>`}
     <h3 style="font-size:15px;margin:16px 0 4px">Entries</h3><div class="ledger">${ledger.join("")}</div>
     <p class="hint">Money returned pays interest due first; anything more reduces the principal.</p>
+    ${MC.loanPart(det)}
     <div class="err"></div>
     <div class="acts">${closed ? `<button value="reopen" class="btn" formnovalidate>Reopen</button>` : `<button value="topup" class="btn" formnovalidate>Lend more</button><button value="close" class="btn" formnovalidate>Close loan</button>`}
       <button value="edit" class="btn" formnovalidate>Edit</button>${familyOn() ? `<button value="history" class="btn" formnovalidate>History</button>` : ""}
@@ -787,9 +789,9 @@ function loanDetail(id) {
       if (act === "delete") { if (!confirm(`Delete the loan to ${l.borrower} and its ${det.payments.length} entries?${familyOn() ? " They are archived in the family history." : ""}`)) return;
         await commit(() => S.store.deleteRow("loans", l.id), "Loan deleted"); return closeSheet(); }
     },
-    f => f.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+    f => { MC.wireLoanPart(f, det, () => loanDetail(l.id)); f.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
       if (!confirm("Delete this entry? Balances will be recalculated.")) return;
-      await commit(() => S.store.deletePayment(b.dataset.del), "Entry deleted"); loanDetail(l.id); }));
+      await commit(() => S.store.deletePayment(b.dataset.del), "Entry deleted"); loanDetail(l.id); }); });
 }
 function paySheet(l, kind) {
   const title = {interest: "Interest received", repayment: "Money returned", topup: "Lend more money"}[kind];
@@ -831,24 +833,24 @@ function filteredInv(all) {
   return all.filter(i => (f.status === "all" || invState(i) === f.status) && (!f.owner || ownerOf(i) === f.owner) && (!f.kind || i.kind === f.kind) &&
     (!f.inst || i.institution === f.inst) && (!f.holder || i.holder === f.holder) && [...f.tags].every(t => tagsOf(i.tags).includes(t)) &&
     (!f.within || (i.days_left != null && i.days_left >= 0 && i.days_left <= +f.within)) &&
-    (!q || `${i.name} ${i.institution} ${i.holder} ${i.notes} ${i.tags} ${i.kind} ${ownerOf(i)}`.toLowerCase().includes(q)));
+    (!q || `${i.name} ${i.institution} ${i.holder} ${i.notes} ${i.tags} ${i.kind} ${ownerOf(i)} ${i.fd_number || ""} ${i.fd_number_now}`.toLowerCase().includes(q)));
 }
-const INV_SORTS = {maturity_date: ["Matures soonest", (a, b) => (a.maturity_date || "9999") < (b.maturity_date || "9999") ? -1 : 1],
-  value_today: ["Biggest value", (a, b) => b.value_today - a.value_today], rate: ["Highest rate", (a, b) => b.rate - a.rate],
+const INV_SORTS = {maturity_date: ["Matures soonest", (a, b) => (a.matures_on || "9999") < (b.matures_on || "9999") ? -1 : 1],
+  value_today: ["Biggest value", (a, b) => b.value_today - a.value_today], rate: ["Highest rate", (a, b) => b.rate_now - a.rate_now],
   start_date: ["Newest", (a, b) => (a.start_date < b.start_date ? 1 : -1)], name: ["Name A–Z", (a, b) => a.name.localeCompare(b.name)]};
 function renderInvestments() {
   const all = S.store.listInvestments(asof()), rows = filteredInv(all).sort(INV_SORTS[S.fi.sort][1]), live = rows.filter(i => i.status !== "closed");
-  const inv = live.reduce((a, i) => a + i.principal, 0), val = live.reduce((a, i) => a + i.value_today, 0), earned = live.reduce((a, i) => a + i.interest_earned, 0);
-  const atMat = live.reduce((a, i) => a + (i.maturity_value ?? i.value_today), 0), wRate = inv ? live.reduce((a, i) => a + i.rate * i.principal, 0) / inv : 0;
+  const inv = live.reduce((a, i) => a + i.put_in, 0), now = live.reduce((a, i) => a + i.amount_now, 0), owed = rows.reduce((a, i) => a + i.owed, 0), val = live.reduce((a, i) => a + i.value_today, 0), earned = live.reduce((a, i) => a + i.interest_earned, 0);
+  const atMat = live.reduce((a, i) => a + (i.maturity_value ?? i.value_today), 0), wRate = now ? live.reduce((a, i) => a + i.rate_now * i.amount_now, 0) / now : 0;
   const soon = live.filter(i => i.days_left != null && i.days_left >= 0 && i.days_left <= 30);
   const nf = [S.fi.owner, S.fi.kind, S.fi.inst, S.fi.holder, S.fi.within].filter(Boolean).length + S.fi.tags.size;
   $("view").innerHTML = (all.length ? kpis([
-    ["Value today", inr(val), `${live.length} active · invested ${inr(inv)}`, "--c3"], ["Interest so far", inr(earned), "incl. interest paid out", "--c6"],
+    ["Value today", inr(val), `${live.length} active · invested ${inr(inv)}`, "--c3"], ...(owed ? [["Owed to the bank", inr(owed), `${inr(val - owed)} left for you`, "--c2"]] : []), ["Interest so far", inr(earned), "incl. interest paid out", "--c6"],
     ["Value at maturity", inr(atMat), `+${inr(atMat - val)} still to come`, "--c7"], ["Average rate", pct(wRate.toFixed(2)), "weighted by amount", "--c4"],
     ["Maturing in 30 days", inr(soon.reduce((a, i) => a + (i.maturity_value || 0), 0)), `${soon.length} investment(s)`, "--c2"],
   ]) : "") + `
     <div class="seg" id="iStatus">${[["active", "Active"], ["matured", "Matured"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => `<button data-v="${v}" class="${S.fi.status === v ? "on" : ""}">${l}</button>`).join("")}</div>
-    <div class="bar"><input type="search" id="iq" placeholder="Search investments" aria-label="Search name, bank or holder" title="Search name, bank or holder" value="${esc(S.fi.q)}">
+    <div class="bar"><input type="search" id="iq" placeholder="Search investments" aria-label="Search name, bank, FD number or holder" title="Search name, bank, FD number or holder" value="${esc(S.fi.q)}">
       <button class="btn" id="iFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
     <div class="totals"><span>${rows.length} shown · ${INV_SORTS[S.fi.sort][0].toLowerCase()}</span><span>value <b>${inr(rows.reduce((a, i) => a + i.value_today, 0))}</b></span></div>
     ${all.length ? `<details class="card charts" ${chartsOpen("I") ? "open" : ""} id="iCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody cgrid">
@@ -863,24 +865,24 @@ function renderInvestments() {
     const base = new Date(asof().slice(0, 7) + "-01T00:00:00"), months = [];
     for (let m = 0; m < 12; m++) { const d = new Date(base); d.setMonth(d.getMonth() + m); months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`); }
     columns($("iCol"), months.map(k => { const d = new Date(k + "-01T00:00:00"); return {label: d.toLocaleDateString("en-IN", {month: "narrow"}),
-      title: d.toLocaleDateString("en-IN", {month: "long", year: "numeric"}), value: live.filter(i => (i.maturity_date || "").slice(0, 7) === k).reduce((a, i) => a + i.maturity_value, 0)}; }), "var(--c7)", "Maturity value");
+      title: d.toLocaleDateString("en-IN", {month: "long", year: "numeric"}), value: live.filter(i => (i.matures_on || "").slice(0, 7) === k).reduce((a, i) => a + i.maturity_value, 0)}; }), "var(--c7)", "Maturity value");
     $("iBy").onchange = e => { S.fi.by = e.target.value; render(); };
     $("iCharts").ontoggle = e => setChartsOpen("I", e.target.open);
   }
   $("iStatus").onclick = e => { const b = e.target.closest("button"); if (b) { S.fi.status = b.dataset.v; render(); } };
   $("iq").oninput = e => { S.fi.q = e.target.value; const pos = e.target.selectionStart; renderInvestments(); const q = $("iq"); q.focus(); q.setSelectionRange(pos, pos); };
   $("iFilt").onclick = () => invFilterSheet(all);
-  document.querySelectorAll("#iList [data-id]").forEach(b => b.onclick = () => invSheet(all.find(i => i.id === b.dataset.id)));
+  document.querySelectorAll("#iList [data-id]").forEach(b => b.onclick = () => MC.invDetail(b.dataset.id));
 }
 function invCard(i) {
   const st = invState(i);
-  const badge = st === "closed" ? `<span class="badge grey">Closed</span>` : st === "matured" ? `<span class="badge amber">Matured</span>`
+  const badge = st === "closed" ? `<span class="badge grey">Closed</span>` : st === "matured" ? `<span class="badge amber">${i.ask_renewed ? "Matured: renewed?" : "Matured"}</span>`
     : i.days_left != null ? `<span class="badge ${i.days_left <= 30 ? "red" : i.days_left <= 90 ? "amber" : "green"}">${i.days_left} days left</span>` : `<span class="badge blue">Open-ended</span>`;
   return `<button class="item" data-id="${esc(i.id)}"><i class="av" style="--a:${avColor(i.institution || i.name)}">${esc(initials(i.institution || i.name))}</i><div class="ib">
     <div class="row"><span class="t">${esc(i.name)}${lock(i)}</span><span class="big">${inr(i.value_today)}</span></div>
-    <div class="row sub"><span>${esc([i.institution, i.holder].filter(Boolean).join(" · ") || i.kind)} · ${esc(ownerOf(i) === "Me" ? "mine" : ownerOf(i) + "'s")}${waiting(i)}</span><span>value today</span></div>
-    <div class="mini"><span>Invested <b>${inr(i.principal)}</b></span><span>${pct(i.rate)} ${i.payout === "payout" ? "paid out" : i.compounding}</span>
-      <span style="color:var(--good)">+${inr(i.interest_earned)}</span>${i.maturity_value != null ? `<span>At maturity <b>${inr(i.maturity_value)}</b></span>` : ""}${badge}</div></div></button>`;
+    <div class="row sub"><span>${esc([i.institution, i.holder, i.fd_number_now && `no. ${i.fd_number_now}`].filter(Boolean).join(" · ") || i.kind)} · ${esc(ownerOf(i) === "Me" ? "mine" : ownerOf(i) + "'s")}${waiting(i)}</span><span>value today</span></div>
+    <div class="mini"><span>Invested <b>${inr(i.principal)}</b></span><span>${pct(i.rate_now)} ${i.payout === "payout" ? "paid out" : i.compounding}</span>
+      <span style="color:var(--good)">+${inr(i.interest_earned)}</span>${i.maturity_value != null ? `<span>At maturity <b>${inr(i.maturity_value)}</b></span>` : ""}${i.owed ? `<span>Owes bank <b class="due">${inr(i.owed)}</b></span>` : ""}${badge}</div></div></button>`;
 }
 function invFilterSheet(all) {
   const f = S.fi;
@@ -899,38 +901,37 @@ function invFilterSheet(all) {
     fm => fm.querySelectorAll("#ftags .tag").forEach(t => t.onclick = () => { t.classList.toggle("on"); f.tags.has(t.dataset.t) ? f.tags.delete(t.dataset.t) : f.tags.add(t.dataset.t); }));
 }
 function invSheet(i = null, prefill = {}) {
-  const v = Object.assign({kind: "FD", compounding: "quarterly", payout: "cumulative", start_date: today(), status: "active"}, i || {}, prefill);
-  const all = S.store.listInvestments(asof()), canRenew = i && i.status !== "closed" && i.maturity_date && i.maturity_date <= today();
+  const v = Object.assign({kind: "FD", compounding: "yearly", payout: "cumulative", start_date: today(), status: "active", auto_renew: i ? "ask" : "yes"}, i || {}, prefill);
+  const all = S.store.listInvestments(asof()), renew = ["yes", "no"].includes(v.auto_renew) ? v.auto_renew : "ask", back = i ? () => MC.invDetail(i.id) : null;
   if (i) sheetNext = {table: "investments", id: i.id, label: i.name || i.kind};
   openSheet(`<h2>${i ? "Edit investment" : "Add investment"}</h2><div class="fields">
     ${field("Type", sel("kind", MM.INV_KINDS, v.kind))}${field("Name", inp("name", v.name, 'placeholder="SBI 1-year FD"'))}
-    ${field("Bank", inp("institution", v.institution, 'list="dlI"'))}${field("Holder", inp("holder", v.holder, 'list="dlH" placeholder="Self, spouse…"'))}
+    ${field("Bank", inp("institution", v.institution, 'list="dlI"'))}${field("FD number (optional)", inp("fd_number", v.fd_number, 'maxlength="60" autocomplete="off"'))}
+    ${field("Holder", inp("holder", v.holder, 'list="dlH" placeholder="Self, spouse…"'), "full")}
     ${field("Amount (₹)", inp("principal", v.principal, 'required inputmode="decimal"'))}${field("Rate (% a year)", inp("rate", v.rate, 'required inputmode="decimal"'))}
-    ${field("Compounding", sel("compounding", [["quarterly", "Quarterly"], ["monthly", "Monthly"], ["half-yearly", "Half-yearly"], ["yearly", "Yearly"], ["simple", "Simple"]], v.compounding))}
+    ${field("Compounding", sel("compounding", [["yearly", "Yearly"], ["half-yearly", "Half-yearly"], ["quarterly", "Quarterly"], ["monthly", "Monthly"], ["simple", "Simple"]], v.compounding))}
     ${field("Interest", sel("payout", [["cumulative", "Reinvested"], ["payout", "Paid out to me"]], v.payout))}
     ${field("Start date", inp("start_date", v.start_date, 'type="date" required'))}${field("Maturity date", inp("maturity_date", v.maturity_date, 'type="date"'))}
+    ${field("When it matures", sel("auto_renew", [["yes", "Renews with the interest added"], ["no", "Stops"], ...(renew === "ask" ? [["ask", "Ask me then"]] : [])], renew), "full")}
+    ${field("If I take money: bank's interest (%)", inp("take_rate", v.take_rate ?? v.take_rate_now ?? 14, 'inputmode="decimal"'))}
+    ${field("Its compounding", sel("take_compounding", MC.methods, v.take_compounding || "yearly"))}
     ${ownerFields(v, all)}
     ${field("Tags", inp("tags", v.tags, 'placeholder="tax saver, emergency"'), "full")}
     ${field("Notes", `<textarea name="notes">${esc(v.notes || "")}</textarea>`, "full")}
     <label class="check full"><input type="checkbox" name="closed" ${v.status === "closed" ? "checked" : ""}> Closed / withdrawn</label>
-    <div class="full fields" id="cbox" style="display:${v.status === "closed" ? "grid" : "none"}">${field("Closed on", inp("closed_date", v.closed_date || v.maturity_date || today(), 'type="date"'))}
-      ${field("Amount received", inp("closed_amount", v.closed_amount ?? "", 'inputmode="decimal" placeholder="optional"'))}</div>
+    <div class="full fields" id="cbox" style="display:${v.status === "closed" ? "grid" : "none"}">${field("Closed on", inp("closed_date", v.closed_date || (v.matures_on && v.matures_on < today() ? v.matures_on : today()), 'type="date"'))}
+      ${field("Amount received", inp("closed_amount", v.closed_amount ?? "", 'inputmode="decimal" placeholder="optional"'))}${i && i.owed && i.status !== "closed" ? `<p class="full hint">${inr(i.owed, 2)} is owed to the bank on this one. If the bank kept it from the money it gave you, type the full value here and also record “Pay back”.</p>` : ""}</div>
     <div class="full hint" id="ip"></div></div>
     ${dl("dlI", all.map(x => x.institution))}${dl("dlH", all.map(x => x.holder))}${metaLine(i)}
     <div class="err"></div><div class="acts">${i ? `<button value="delete" class="btn danger" formnovalidate>Delete</button>` : ""}
-      ${i && familyOn() ? `<button value="history" class="btn" formnovalidate>History</button>` : ""}${canRenew ? `<button value="renew" class="btn" formnovalidate>Renew</button>` : ""}
-      <button value="cancel" class="btn" formnovalidate>Cancel</button><button value="save" class="btn primary grow">Save</button></div>`,
+      ${i && familyOn() ? `<button value="history" class="btn" formnovalidate>History</button>` : ""}
+      <button value="${i ? "back" : "cancel"}" class="btn" formnovalidate>${i ? "Back" : "Cancel"}</button><button value="save" class="btn primary grow">Save</button></div>`,
     async (fd, act) => {
-      if (act === "history") return historySheet(i.id, `History: ${i.name}`, () => invSheet(S.store.listInvestments(asof()).find(x => x.id === i.id) || i));
-      if (act === "delete") { if (!confirm(`Delete "${i.name}"?${familyOn() ? " It is archived in the family history." : ""}`)) return; await commit(() => S.store.deleteRow("investments", i.id), "Deleted"); return closeSheet(); }
-      if (act === "renew") {
-        await commit(() => S.store.saveInvestment(Object.assign({}, i, {status: "closed", closed_date: i.maturity_date, closed_amount: i.maturity_value})));
-        const days = MM.daysBetween(i.start_date, i.maturity_date), end = new Date(i.maturity_date + "T00:00:00"); end.setDate(end.getDate() + days);
-        return invSheet(null, {kind: i.kind, name: i.name, institution: i.institution, holder: i.holder, principal: i.maturity_value.toFixed(2), rate: i.rate, compounding: i.compounding,
-          payout: i.payout, start_date: i.maturity_date, maturity_date: end.toISOString().slice(0, 10), tags: i.tags, owner: i.owner, private: i.private, notes: `Renewed from ${inr(i.principal)} deposit of ${d8(i.start_date)}`});
-      }
+      if (act === "back") return back();
+      if (act === "history") return historySheet(i.id, `History: ${i.name}`, back);
+      if (act === "delete") { if (!confirm(`Delete "${i.name}"${i.taken_count ? ", the money taken from it and its links" : ""}?${familyOn() ? " It is archived in the family history." : ""}`)) return; await commit(() => S.store.deleteRow("investments", i.id), "Deleted"); return closeSheet(); }
       await commit(() => S.store.saveInvestment(Object.assign({}, fd, {id: i?.id, status: fd.closed ? "closed" : "active", private: fd.private ? 1 : 0})), i ? "Saved" : "Investment added");
-      closeSheet();
+      i ? back() : closeSheet();
     },
     f => { const upd = () => {
       const g = n => f.elements[n].value, p = +String(g("principal")).replace(/,/g, "") || 0, r = +g("rate") || 0, st = g("start_date"), mt = g("maturity_date"), po = g("payout") === "payout";
@@ -938,17 +939,19 @@ function invSheet(i = null, prefill = {}) {
       if (!p || !st) return $("ip").textContent = "";
       const on = mt && mt < today() ? mt : today();
       const vt = po ? p : MM.fdValue(p, r, st, on, g("compounding")), vm = mt ? (po ? p : MM.fdValue(p, r, st, mt, g("compounding"))) : null;
-      $("ip").innerHTML = `Value today <b>${inr(vt, 2)}</b>${vm ? ` · at maturity <b>${inr(vm, 2)}</b>` : ""}${po ? " · interest is paid out" : ""}`; };
-      f.addEventListener("input", upd); upd(); });
+      $("ip").innerHTML = `Value today <b>${inr(vt, 2)}</b>${vm ? ` · at maturity <b>${inr(vm, 2)}</b>` : ""}${vm && mt < today() && f.elements.auto_renew.value === "yes" ? " · renewed since then" : ""}${po ? " · interest is paid out" : ""}`; };
+      f.oninput = upd; upd(); });
 }
 
 // ================================================================== HISTORY
-const FIELD_NAME = {principal: "amount", rate_unit: "rate per", start_date: "start", maturity_date: "maturity", due_date: "due date", closed_date: "closed on",
+const FIELD_NAME = {fd_number: "FD number", auto_renew: "at maturity", renewals: "renewal corrections", take_rate: "rate for money taken", take_compounding: "interest on money taken", mode: "paid back", principal: "amount", rate_unit: "rate per", start_date: "start", maturity_date: "maturity", due_date: "due date", closed_date: "closed on",
   closed_amount: "amount received", close_note: "closing note", only_me: "only me"};
 function fmtChanges(ch) {
   const empty = x => x === null || x === undefined || x === "" || x === 0 || x === "0" || x === false;
-  const keys = Object.keys(ch || {}).filter(k => !["loan_id", "entered_at"].includes(k) && !(ch[k][0] === null && empty(ch[k][1])));
-  const v = (x, k) => x === null || x === undefined || x === "" ? "—" : x === true ? "yes" : x === false ? "no" : ["principal", "amount", "closed_amount"].includes(k) && !isNaN(+x) ? inr(+x, 2) : String(x);
+  const keys = Object.keys(ch || {}).filter(k => !["loan_id", "inv_id", "taking_id", "entered_at", "renew_count"].includes(k) && !(ch[k][0] === null && empty(ch[k][1])));
+  const WORDS = {auto_renew: {yes: "renews", no: "stops", ask: "ask me"}, mode: {all: "everything", part: "a part"}};
+  const fixes = x => { try { return Object.entries(JSON.parse(x)).map(([n, f]) => `renewal ${n}: ${[f.amount != null && inr(f.amount, 2), f.rate != null && pct(f.rate), f.fd_number].filter(Boolean).join(", ")}`).join("; "); } catch (e) { return String(x); } };
+  const v = (x, k) => x && k === "renewals" ? fixes(x) : WORDS[k] && WORDS[k][x] ? WORDS[k][x] : x === null || x === undefined || x === "" ? "—" : x === true ? "yes" : x === false ? "no" : ["principal", "amount", "closed_amount"].includes(k) && !isNaN(+x) ? inr(+x, 2) : String(x);
   return keys.map(k => `${esc(FIELD_NAME[k] || k.replace(/_/g, " "))}: ${ch[k][0] === null ? "" : esc(v(ch[k][0], k)) + " → "}<b>${esc(v(ch[k][1], k))}</b>`).join(" · ");
 }
 async function historySheet(recordId, title, back) {
@@ -1032,12 +1035,23 @@ async function connect(url, token) {
   Object.assign(c, {family_url: MM.checkUrl(url), family_token: token.trim(), family_member_id: me.member.id, my_name: me.member.name,
     family_members: me.members || [], family_cursor: same ? c.family_cursor || 0 : 0});
   // entries made before connecting were stamped with the old name
-  for (const t of ["investments", "loans", "payments"]) S.store.rows(t).forEach(r => ["created_by", "updated_by", "owner"].forEach(k => { if (r[k] === oldName || r[k] === "Me") r[k] = me.member.name; }));
+  for (const t of Object.keys(MM.TABLES)) S.store.rows(t).forEach(r => ["created_by", "updated_by", "owner"].forEach(k => { if (r[k] === oldName || r[k] === "Me") r[k] = me.member.name; }));
   await S.store.save();
   toast(`Connected as ${me.member.name}`);
   await syncNow();
   go("lending");
 }
+
+// ================================================================== windows about money taken, and the Summary page (connect.js)
+const MC = MMConnect({esc, inr, pct, d8, field, inp, sel, dl, tagsOf, uniq, toast, today, short, ownerOf, moneyOf, familyOn, close: closeSheet,
+  h: "h2", btn: "btn", grid: "fields", foot: "acts", sum: "sum2", meta: metaLine, history: historySheet,
+  open(html, onSubmit, onReady, about) { sheetNext = about || null; openSheet(html, onSubmit, onReady); },
+  load: async d => S.store.connections(d || notPast()),
+  editInv: i => invSheet(i), openLoan: loanDetail, newLoan: (prefill, after) => loanSheet(null, prefill, after),
+  api: {taking: d => commit(() => S.store.saveTaking(d)), payback: d => commit(() => S.store.savePayback(d)), link: d => commit(() => S.store.saveLink(d)),
+    del: (table, id) => commit(() => S.store.deleteEntry(table, id)), renew: (id, renew) => commit(() => S.store.setRenew(id, renew)),
+    renewal: d => commit(() => S.store.saveRenewal(d))}});
+addEventListener("resize", () => { clearTimeout(render.h); if (S.view === "summary" && !$("sheet").open) render.h = setTimeout(() => { if (S.view === "summary") render(); }, 250); });
 
 // ================================================================== MORE (settings, backup, lock)
 function renderMore() {
@@ -1045,6 +1059,8 @@ function renderMore() {
   const xs = S.ex.settings();
   const th = window.MMTheme ? MMTheme.get() : "auto";
   $("view").innerHTML = `
+    <button class="item" id="goFam"><i class="av" style="--a:var(--c1)">👪</i><div class="ib"><div class="row"><span class="t">Family</span><span class="badge ${familyOn() ? (S.error ? "red" : "green") : "grey"}">${familyOn() ? (S.error ? "problem" : "sharing") : "not shared"}</span></div>
+      <div class="sub">${familyOn() ? `Connected as ${esc(c.my_name)}. Members, sync and activity` : "Share investments and lending with your family"}</div></div></button>
     <div class="card"><b>Theme</b><p class="hint">Every theme has a light and a dark version (left / right in each preview).</p>
       <div id="thmPick">${window.MMTheme ? MMTheme.pickerHtml() : ""}</div>
       <p class="hint" style="margin-top:14px">Light or dark: Automatic follows your phone's setting.</p>
@@ -1066,6 +1082,7 @@ function renderMore() {
     <div class="card"><b>Export &amp; backup</b><p class="hint">CSV files open in Excel or Sheets. A backup holds all Investments &amp; Lending (same file as the laptop's Backup button).</p>
       <div class="acts" style="margin-top:0"><button class="btn" id="exL">Loans CSV</button><button class="btn" id="exI">Investments CSV</button><button class="btn" id="bk">Backup</button><button class="btn" id="rs">Restore…</button></div></div>
     <div class="card"><b>About</b><p class="hint">Money Manager ${APP_VERSION} · data stays on this phone${familyOn() ? " and in your family Google Sheet" : ""}. Interest: FDs compound as chosen; lending is simple interest per day (2%/month = 24%/year).</p></div>`;
+  $("goFam").onclick = () => go("family");
   $("thSeg").onclick = e => { const b = e.target.closest("button"); if (!b || !window.MMTheme) return;
     MMTheme.set(b.dataset.v); $("thSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); };
   $("thmPick").onclick = e => { const b = e.target.closest(".thm"); if (b && window.MMTheme) { MMTheme.setStyle(b.dataset.s); toast(`${b.querySelector("b").textContent.replace(" ✓", "")} theme`, 1500); } };
@@ -1093,11 +1110,11 @@ function renderMore() {
   if ($("lkOff")) $("lkOff").onclick = async () => { if (!confirm("Turn off the app lock?")) return; delete c.lock; await S.store.save(); render(); };
   if ($("lkBio")) $("lkBio").onclick = addBiometric;
   $("exL").onclick = () => { const r = filteredLoans(S.store.listLoans(asof()));
-    shareCsv(`lending_${asof()}.csv`, ["Borrower", "Middleman", "Whose money", "Lent on", "Amount lent", "Rate", "Per", "Outstanding", "Interest due", "Total due", "Interest received", "Last payment", "Status", "Tags", "Notes"],
-      r.map(l => [l.borrower, l.middleman, ownerOf(l), l.start_date, l.lent, l.rate, l.rate_unit, l.outstanding, l.interest_due, l.total_due, l.interest_paid, l.last_payment || "", l.status, l.tags, l.notes])); };
+    shareCsv(`lending_${asof()}.csv`, ["Borrower", "Middleman", "Whose money", "Lent on", "Amount lent", "Rate", "Per", "Outstanding", "Interest due", "Total due", "Interest received", "Last payment", "Status", "Tags", "Notes", "Linked to FDs", "Bank's interest", "Profit"],
+      r.map(l => [l.borrower, l.middleman, ownerOf(l), l.start_date, l.lent, l.rate, l.rate_unit, l.outstanding, l.interest_due, l.total_due, l.interest_paid, l.last_payment || "", l.status, l.tags, l.notes, l.linked, l.bank_interest, l.profit])); };
   $("exI").onclick = () => { const r = filteredInv(S.store.listInvestments(asof()));
-    shareCsv(`investments_${asof()}.csv`, ["Type", "Name", "Bank", "Holder", "Whose money", "Amount", "Rate %", "Compounding", "Start", "Maturity", "Value today", "Interest so far", "At maturity", "Status", "Tags"],
-      r.map(i => [i.kind, i.name, i.institution, i.holder, ownerOf(i), i.principal, i.rate, i.compounding, i.start_date, i.maturity_date || "", i.value_today, i.interest_earned, i.maturity_value ?? "", invState(i), i.tags])); };
+    shareCsv(`investments_${asof()}.csv`, ["Type", "Name", "Bank", "Holder", "Whose money", "Amount", "Rate %", "Compounding", "Start", "Maturity", "Value today", "Interest so far", "At maturity", "Status", "Tags", "FD number", "Renewed", "Owed to bank"],
+      r.map(i => [i.kind, i.name, i.institution, i.holder, ownerOf(i), i.principal, i.rate_now, i.compounding, i.start_date, i.matures_on || "", i.value_today, i.interest_earned, i.maturity_value ?? "", invState(i), i.tags, i.fd_number_now, i.renewed, i.owed])); };
   $("bk").onclick = () => shareFile(`investments_lending_backup_${today()}.json`, JSON.stringify(S.store.backup(), null, 1), "application/json");
   $("rs").onclick = restoreFlow;
 }

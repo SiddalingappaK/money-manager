@@ -10,11 +10,19 @@ const COMPOUNDING = {monthly: 12, quarterly: 4, "half-yearly": 2, yearly: 1, sim
 const PAY_KINDS = ["interest", "repayment", "topup"];
 const INV_KINDS = ["FD", "RD", "Bond", "PPF", "NSC", "Post office", "Other"];
 const INV_FIELDS = ["kind", "name", "institution", "holder", "principal", "rate", "compounding", "payout", "start_date",
-  "maturity_date", "tags", "notes", "status", "closed_date", "closed_amount", "owner", "private"];
+  "maturity_date", "tags", "notes", "status", "closed_date", "closed_amount", "owner", "private",
+  "fd_number", "auto_renew", "renew_count", "renewals", "take_rate", "take_compounding"];
+// Left out of an upload while never set on this device, so a copy that doesn't have them yet can't blank them.
+const OPTIONAL_FIELDS = ["fd_number", "auto_renew", "renew_count", "renewals", "take_rate", "take_compounding"];
 const LOAN_FIELDS = ["borrower", "middleman", "principal", "rate", "rate_unit", "start_date", "due_date", "tags", "notes",
   "status", "closed_date", "close_note", "owner", "private"];
 const PAY_FIELDS = ["loan_id", "date", "amount", "kind", "note", "entered_at"];
-const TABLES = {investments: INV_FIELDS, loans: LOAN_FIELDS, payments: PAY_FIELDS};
+const TAKE_FIELDS = ["inv_id", "date", "amount", "rate", "compounding", "due_date", "note", "tags", "entered_at"];
+const BACK_FIELDS = ["taking_id", "inv_id", "date", "amount", "mode", "note", "entered_at"];
+const LINK_FIELDS = ["taking_id", "inv_id", "loan_id", "amount", "entered_at"];
+const TAKE_RATE = 14;  // what banks usually charge for money taken against a deposit; can be changed per FD and each time
+const TABLES = {investments: INV_FIELDS, loans: LOAN_FIELDS, payments: PAY_FIELDS, takings: TAKE_FIELDS, paybacks: BACK_FIELDS, links: LINK_FIELDS};
+const SYNC_SCHEMA = 2;  // 2: money taken from FDs, paid back and linked to loans. A lower number downloads everything once more.
 
 class ValidationError extends Error {}
 class FamilyError extends Error { constructor(msg, code = "error") { super(msg); this.code = code; } }
@@ -43,6 +51,7 @@ function tags(v) {
   return seen.join(", ");
 }
 const flag = v => ["1", "true", "on", "yes"].includes(String(v).toLowerCase()) ? 1 : 0;
+const rs = x => "₹" + x.toLocaleString("en-IN", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const str = v => String(v ?? "").trim();
 // Same shape as Python's datetime.now(timezone.utc).isoformat(timespec="microseconds")
 const nowUtc = () => new Date().toISOString().replace("Z", "000+00:00");
@@ -50,33 +59,128 @@ const newId = () => (crypto.randomUUID ? crypto.randomUUID() : [...crypto.getRan
 const todayIso = () => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; };
 
 // ------------------------------------------------------------------ investments
+const iso = t => new Date(t).toISOString().slice(0, 10);
+const addDays = (s, n) => iso((dayNum(s) + n) * 864e5);
+/** Same day k months later (the month's last day when that day doesn't exist). */
+function addMonths(s, k) {
+  const m = +s.slice(0, 4) * 12 + +s.slice(5, 7) - 1 + k, y = Math.floor(m / 12), mo = m - y * 12;
+  return `${String(y).padStart(4, "0")}-${String(mo + 1).padStart(2, "0")}-${String(Math.min(+s.slice(8, 10), new Date(Date.UTC(y, mo + 1, 0)).getUTCDate())).padStart(2, "0")}`;
+}
+/** Whole years from start to on, plus the days left over / 365. */
+function years(start, on) {
+  if (on <= start) return 0;
+  let full = +on.slice(0, 4) - +start.slice(0, 4);
+  if (addMonths(start, 12 * full) > on) full--;
+  return full + Math.min(1, daysBetween(addMonths(start, 12 * full), on) / 365);
+}
+const perYear = (c, def = 4) => Object.prototype.hasOwnProperty.call(COMPOUNDING, c) ? COMPOUNDING[c] : def;
+/** What one rupee becomes between two dates (compound methods only). */
+function growth(rate, start, on, compounding) {
+  const n = perYear(compounding), t = n === 1 ? years(start, on) : Math.max(0, daysBetween(start, on)) / 365;
+  return Math.pow(1 + rate / 100 / n, n * t);
+}
 function fdValue(principal, rate, start, on, compounding = "quarterly") {
-  const days = Math.max(0, daysBetween(start, on)), t = days / 365, r = rate / 100;
-  const n = compounding in COMPOUNDING ? COMPOUNDING[compounding] : 4;
-  return n === 0 ? principal * (1 + r * t) : principal * Math.pow(1 + r / n, n * t);
+  if (perYear(compounding) === 0) return principal * (1 + rate / 100 * Math.max(0, daysBetween(start, on)) / 365);
+  return principal * growth(rate, start, on, compounding);
+}
+/** Corrections to renewals: {"1": {rate, amount, moved, fd_number}} (1 = first renewal). */
+function fixesOf(inv) {
+  try { const f = JSON.parse(inv.renewals || "{}"), out = {};
+    if (f && typeof f === "object" && !Array.isArray(f)) Object.keys(f).forEach(k => { if (/^\d+$/.test(k) && f[k] && typeof f[k] === "object" && !Array.isArray(f[k])) out[k] = f[k]; });
+    return out;
+  } catch (e) { return {}; }
+}
+/** The deposit as a list of periods: the first one, then one for each renewal up to asof. */
+function invPeriods(inv, asof) {
+  const start = d(inv.start_date), mat = inv.maturity_date ? d(inv.maturity_date) : null, closed = inv.status === "closed";
+  const on = closed && inv.closed_date ? minD(asof, d(inv.closed_date)) : asof;
+  let cur = {n: 0, start, end: mat, amount: +inv.principal, rate: +inv.rate, fd_number: inv.fd_number || "", before: null, moved: 0};
+  const out = [cur];
+  if (!mat || mat <= start || (closed && !inv.closed_date)) return out;
+  const most = inv.auto_renew === "yes" ? 1200 : Math.min(1200, parseInt(inv.renew_count || 0, 10) || 0);
+  const months = (+mat.slice(0, 4) - +start.slice(0, 4)) * 12 + +mat.slice(5, 7) - +start.slice(5, 7);
+  const whole = months > 0 && addMonths(start, months) === mat, days = daysBetween(start, mat), fixes = fixesOf(inv);
+  const has = v => v !== null && v !== undefined;
+  while (cur.n < most && (closed ? cur.end < on : cur.end <= on)) {
+    const n = cur.n + 1, fix = fixes[n] || {};
+    const before = inv.payout === "payout" ? cur.amount : fdValue(cur.amount, cur.rate, cur.start, cur.end, inv.compounding);
+    const end = whole ? addMonths(start, months * (n + 1)) : addDays(cur.end, days);
+    if (end.length !== 10 || end > "9999") break;
+    cur = {n, start: cur.end, end, amount: has(fix.amount) ? +fix.amount : before, rate: has(fix.rate) ? +fix.rate : cur.rate,
+      fd_number: fix.fd_number || cur.fd_number, before, moved: fix.moved ? 1 : 0, fixed: Object.keys(fix).length > 0};
+    out.push(cur);
+  }
+  return out;
+}
+const renewalsDone = inv => invPeriods(inv, todayIso()).length - 1;
+/** {value, interest earned since the start, money put in} on a date. */
+function invAt(inv, periods, on) {
+  const paidOut = inv.payout === "payout";
+  let putIn = +inv.principal, interest = 0, cur = periods[0];
+  for (let i = 0; i < periods.length; i++) {
+    const p = periods[i];
+    if (i) {
+      if (p.start > on) break;
+      if (p.moved) putIn += p.amount - p.before;  // money taken out or added on the renewal day: not interest
+      else if (paidOut) interest += p.amount - p.before;
+    }
+    cur = p;
+    if (paidOut) interest += p.amount * (p.rate / 100) * Math.max(0, daysBetween(p.start, p.end ? minD(on, p.end) : on)) / 365;
+  }
+  if (paidOut) return {value: cur.amount, interest, putIn};
+  const value = fdValue(cur.amount, cur.rate, cur.start, cur.end ? minD(on, cur.end) : on, inv.compounding);
+  return {value, interest: value - putIn, putIn};
 }
 
 function investmentView(row, asof) {
   const inv = Object.assign({}, row);
-  const start = d(inv.start_date), mat = inv.maturity_date ? d(inv.maturity_date) : null;
-  const closed = inv.status === "closed" && inv.closed_date;
-  let on = mat ? minD(asof, mat) : asof;
-  if (closed) on = minD(on, d(inv.closed_date));
-  const p = +inv.principal, r = +inv.rate, comp = inv.compounding;
-  let value, earned, mv, mi;
-  if (inv.payout === "payout") {
-    earned = p * (r / 100) * Math.max(0, daysBetween(start, on)) / 365;
-    value = p; mv = mat ? p : null; mi = mat ? p * (r / 100) * daysBetween(start, mat) / 365 : null;
-  } else {
-    value = fdValue(p, r, start, on, comp); earned = value - p;
-    mv = mat ? fdValue(p, r, start, mat, comp) : null; mi = mat ? mv - p : null;
+  const closed = inv.status === "closed" && inv.closed_date, periods = invPeriods(inv, asof), cur = periods[periods.length - 1], end = cur.end;
+  const at = invAt(inv, periods, closed ? minD(asof, d(inv.closed_date)) : asof);
+  let value = at.value, earned = at.interest, mv = null, mi = null;
+  if (closed && inv.closed_amount) { value = +inv.closed_amount; earned = value - at.putIn; }
+  if (end) {
+    if (inv.payout === "payout") { mv = cur.amount; mi = cur.amount * (cur.rate / 100) * daysBetween(cur.start, end) / 365; }
+    else { mv = fdValue(cur.amount, cur.rate, cur.start, end, inv.compounding); mi = mv - cur.amount; }
   }
-  if (closed && inv.closed_amount) { value = +inv.closed_amount; earned = value - p; }
+  const matured = !!(end && asof >= end && inv.status !== "closed");
   return Object.assign(inv, {
     value_today: r2(value), interest_earned: r2(earned),
     maturity_value: mv !== null ? r2(mv) : null, maturity_interest: mi !== null ? r2(mi) : null,
-    days_left: mat ? daysBetween(asof, mat) : null, matured: !!(mat && asof >= mat && inv.status !== "closed"),
+    days_left: end ? daysBetween(asof, end) : null, matured,
+    // After renewals these describe the period running now; maturity_date stays the first one.
+    period_start: cur.start, matures_on: end, amount_now: r2(cur.amount), rate_now: cur.rate, fd_number_now: cur.fd_number,
+    put_in: r2(at.putIn), renewed: cur.n, ask_renewed: matured && inv.auto_renew !== "yes" && inv.auto_renew !== "no",
+    take_rate_now: inv.take_rate === null || inv.take_rate === undefined ? TAKE_RATE : +inv.take_rate,
+    take_compounding_now: inv.take_compounding || "yearly",
+    renewal_list: periods.slice(1).map(p => ({n: p.n, date: p.start, until: p.end, before: r2(p.before), amount: r2(p.amount), rate: p.rate,
+      fd_number: p.fd_number, moved: p.moved, fixed: p.fixed})),
   });
+}
+
+// ---- interest by month
+/** Dates to split [start, end] at: every 1st of a month in between, then end. */
+function monthsBetween(start, end) {
+  const out = [];
+  let x = start.slice(0, 7) + "-01";
+  for (;;) { x = addMonths(x, 1); if (x >= end) break; out.push(x); }
+  if (end > start) out.push(end);
+  return out;
+}
+const put = (months, day, v) => { const k = day.slice(0, 7); months[k] = (months[k] || 0) + v; };
+const tidy = months => { const o = {}; Object.keys(months).sort().forEach(k => { if (Math.abs(months[k]) >= 0.005) o[k] = r2(months[k]); }); return o; };
+/** {earned: interest earned by month, got: interest that reached you by month}. Interest added to a deposit
+ *  reaches you when it is closed; interest paid out reaches you as it is earned. */
+function investmentMonths(inv, asof) {
+  const start = d(inv.start_date), closed = inv.status === "closed" && inv.closed_date, on = closed ? minD(asof, d(inv.closed_date)) : asof;
+  const periods = invPeriods(inv, asof), earned = {};
+  let got = {}, last = 0, total = 0, a = start;
+  for (const b of monthsBetween(start, on)) { total = invAt(inv, periods, b).interest; put(earned, a, total - last); last = total; a = b; }
+  if (closed && asof >= d(inv.closed_date)) {
+    if (inv.closed_amount) { const final = +inv.closed_amount - invAt(inv, periods, on).putIn; put(earned, on, final - total); total = final; }
+    if (inv.payout !== "payout") put(got, on, total);
+  }
+  if (inv.payout === "payout") got = Object.assign({}, earned);
+  return {earned: tidy(earned), got: tidy(got)};
 }
 
 // ------------------------------------------------------------------ lending
@@ -119,10 +223,107 @@ function loanLedger(loan, payments, asof) {
   return {summary, rows};
 }
 
+/** Interest a loan earned in each month (received or not). */
+function loanMonths(loan, payments, asof) {
+  const end = loan.status === "closed" && loan.closed_date ? minD(asof, d(loan.closed_date)) : asof, dr = dailyRate(+loan.rate, loan.rate_unit), months = {};
+  let cursor = d(loan.start_date), principal = +loan.principal;
+  for (const [day, after] of [...loanLedger(loan, payments, asof).rows.map(r => [d(r.date), r.principal_after]), [end, 0]]) {
+    for (const b of monthsBetween(cursor, day)) { put(months, cursor, principal * dr * daysBetween(cursor, b)); cursor = b; }
+    principal = after;
+  }
+  return tidy(months);
+}
+
+// ------------------------------------------------------------------ money taken from an investment
+const byEntry = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 :
+  (a.entered_at || "") < (b.entered_at || "") ? -1 : (a.entered_at || "") > (b.entered_at || "") ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+/** Interest the deposit itself gives on an amount from a to b (at the rate it has now). */
+function depositInterest(inv, amount, start, a, b) {
+  const stop = inv.status === "closed" ? inv.closed_date : inv.matured ? inv.matures_on : null;
+  if (stop) b = minD(b, d(stop));
+  if (b <= a) return 0;
+  const rate = inv.rate_now, comp = inv.compounding;
+  if (inv.payout === "payout" || perYear(comp) === 0) return amount * rate / 100 * daysBetween(a, b) / 365;
+  return amount * (growth(rate, start, b, comp) / growth(rate, start, a, comp) - 1);
+}
+/** Replay money taken from a deposit. Each payback covers the interest first, then the amount taken. One marked
+ *  "all" settles it with the amount the bank really took: whatever is above the amount taken counts as interest. */
+function takingLedger(taking, paybacks, asof, inv = null) {
+  const start = d(taking.date), rate = +taking.rate, comp = taking.compounding || "yearly", simple = perYear(comp, 1) === 0;
+  let principal = +taking.amount, due = 0, accrued = 0, paidInt = 0, paidPrin = 0, fdEarned = 0, extra = 0, cursor = start, done = null;
+  const months = {}, paidMonths = {}, rows = [];
+  const run = to => {
+    if (to <= cursor) return;
+    if (inv && principal > 0) fdEarned += depositInterest(inv, principal, start, cursor, to);
+    for (const b of monthsBetween(cursor, to)) {
+      const add = simple ? principal * rate / 100 * daysBetween(cursor, b) / 365
+        : (principal + due) * (growth(rate, start, b, comp) / growth(rate, start, cursor, comp) - 1);
+      due += add; accrued += add; put(months, cursor, add); cursor = b;
+    }
+  };
+  for (const p of [...paybacks].sort(byEntry)) {
+    const pd = d(p.date);
+    if (pd > asof) continue;
+    run(pd);
+    const amt = +p.amount;
+    let toInt = Math.min(amt, due), toPrin = Math.min(amt - toInt, principal), over = amt - toInt - toPrin;
+    if (p.mode === "all") {
+      toPrin = Math.min(amt, principal); toInt = amt - toPrin;
+      put(months, pd, toInt - due); accrued += toInt - due;  // the bank's own figure replaces the calculated one
+      over = principal = due = 0;
+    } else {
+      principal -= toPrin; due -= toInt;
+      if (principal + due < 0.5) principal = due = 0;
+    }
+    extra += over; paidInt += toInt; paidPrin += toPrin; put(paidMonths, pd, toInt);
+    done = principal + due === 0 ? pd : null;
+    rows.push(Object.assign({}, p, {to_interest: r2(toInt), to_principal: r2(toPrin), principal_after: r2(principal), interest_due_after: r2(due)}));
+  }
+  run(asof);
+  return {rows, summary: {
+    outstanding: r2(principal), interest_due: r2(due), total_due: r2(principal + due), interest_accrued: r2(accrued), interest_paid: r2(paidInt),
+    repaid: r2(paidPrin), paid: r2(paidInt + paidPrin + extra), overpaid: r2(extra), settled: principal + due === 0, settled_on: done,
+    fd_earned: r2(fdEarned), net_cost: r2(accrued - fdEarned), days: Math.max(0, daysBetween(start, done || asof)),
+    by_month: tidy(months), paid_by_month: tidy(paidMonths)}};
+}
+/** Investments, loans, money taken and links, each with its figures and what it is connected to. */
+function connect(invs, loans, takings, paybacks, links, asof) {
+  const byInv = {}, byLoan = {}, backs = {}, byTake = {}, out = [], joined = [];
+  invs.forEach(i => { byInv[i.id] = Object.assign(i, {owed: 0, taken_open: 0, taken_count: 0}); });
+  loans.forEach(x => { byLoan[x.id] = Object.assign(x, {linked: 0, bank_interest: 0, bank_paid: 0, link_count: 0}); });
+  paybacks.forEach(p => (backs[p.taking_id] = backs[p.taking_id] || []).push(p));
+  for (const row of takings) {
+    const inv = byInv[row.inv_id];
+    if (!inv || d(row.date) > asof) continue;
+    const {summary, rows} = takingLedger(row, backs[row.id] || [], asof, inv);
+    const t = Object.assign({}, row, summary, {paybacks: rows, inv_name: inv.name, institution: inv.institution, fd_number: inv.fd_number_now,
+      owner: inv.owner, private: inv.private, linked: 0});
+    inv.owed = r2(inv.owed + t.total_due); inv.taken_count++; if (!t.settled) inv.taken_open++;
+    out.push(t); byTake[t.id] = t;
+  }
+  for (const row of links) {
+    const t = byTake[row.taking_id], x = byLoan[row.loan_id];
+    if (!t || !x) continue;
+    const a = Math.min(1, row.amount / t.amount), b = x.lent ? Math.min(1, row.amount / x.lent) : 0;
+    const k = Object.assign({}, row, {borrower: x.borrower, loan_status: x.status, loan_rate: x.yearly_rate, rate: t.rate, inv_name: t.inv_name,
+      institution: t.institution, fd_number: t.fd_number, bank_interest: r2(t.interest_accrued * a), bank_paid: r2(t.interest_paid * a),
+      lend_interest: r2(x.interest_accrued * b), lend_received: r2(x.interest_paid * b)});
+    k.profit = r2(k.lend_interest - k.bank_interest); k.profit_received = r2(k.lend_received - k.bank_paid);
+    t.linked = r2(t.linked + k.amount); x.linked = r2(x.linked + k.amount); x.link_count++;
+    x.bank_interest = r2(x.bank_interest + k.bank_interest); x.bank_paid = r2(x.bank_paid + k.bank_paid);
+    joined.push(k);
+  }
+  out.forEach(t => { t.unlinked = r2(Math.max(0, t.amount - t.linked)); });
+  loans.forEach(x => { x.profit = r2(x.interest_accrued - x.bank_interest); x.profit_received = r2(x.interest_paid - x.bank_paid); });
+  out.sort((a, b) => byEntry(b, a));
+  return {asof, investments: invs, loans, takings: out, links: joined};
+}
+
 // ------------------------------------------------------------------ store (local copy, works offline)
 class Store {
   constructor(state = null, persist = null) {
-    this.data = state && state.data ? state.data : {investments: {}, loans: {}, payments: {}};
+    this.data = state && state.data ? state.data : {};
+    Object.keys(TABLES).forEach(t => { if (!this.data[t]) this.data[t] = {}; });  // a copy saved by an older version has fewer lists
     this.cfg = state && state.cfg ? state.cfg : {};
     this.persistFn = persist;
     this.actor = () => this.cfg.my_name || "Me";
@@ -145,11 +346,11 @@ class Store {
   }
 
   saveInvestment(data) {
-    const id = data.id || newId();
+    const id = data.id || newId(), old = this.data.investments[id], blank = v => v === null || v === undefined || v === "";
     const inv = {
       kind: INV_KINDS.includes(data.kind) ? data.kind : "FD", name: str(data.name), institution: str(data.institution), holder: str(data.holder),
       principal: num(data.principal, "Amount", 1, 1e11), rate: num(data.rate, "Interest rate", 0, 100),
-      compounding: data.compounding in COMPOUNDING ? data.compounding : "quarterly", payout: data.payout === "payout" ? "payout" : "cumulative",
+      compounding: perYear(data.compounding, -1) >= 0 ? data.compounding : "yearly", payout: data.payout === "payout" ? "payout" : "cumulative",
       start_date: d(data.start_date, "Start date"), maturity_date: data.maturity_date ? d(data.maturity_date, "Maturity date") : null,
       tags: tags(data.tags), notes: str(data.notes), status: data.status === "closed" ? "closed" : "active",
       closed_date: data.closed_date ? d(data.closed_date, "Closed date") : null,
@@ -158,14 +359,137 @@ class Store {
     if (!inv.name) inv.name = `${inv.kind} ${inv.institution}`.trim();
     if (inv.maturity_date && inv.maturity_date < inv.start_date) throw new ValidationError("Maturity date must be after the start date");
     if (inv.status === "active") inv.closed_date = inv.closed_amount = null;
+    // Newer fields are only changed when the caller sends them.
+    if ("fd_number" in data || !old) inv.fd_number = str(data.fd_number).slice(0, 60);
+    if ("renewals" in data) inv.renewals = typeof data.renewals === "string" ? data.renewals : null;  // a restored backup
+    if ("renew_count" in data) inv.renew_count = blank(data.renew_count) ? null : Math.trunc(num(data.renew_count, "Renewals", 0, 1200));
+    if ("take_rate" in data) inv.take_rate = blank(data.take_rate) ? TAKE_RATE : num(data.take_rate, "Rate for money taken", 0, 100);
+    if ("take_compounding" in data) inv.take_compounding = perYear(data.take_compounding, -1) >= 0 ? data.take_compounding : "yearly";
+    if ("auto_renew" in data) inv.auto_renew = ["yes", "no", "ask"].includes(data.auto_renew) ? data.auto_renew : null;
+    else if (!old) inv.auto_renew = inv.maturity_date && inv.maturity_date <= todayIso() ? "ask" : "yes";  // already matured: ask once
+    if (old && old.auto_renew === "yes" && "auto_renew" in inv && inv.auto_renew !== "yes" && !("renew_count" in data))
+      inv.renew_count = renewalsDone(Object.assign({}, old, inv, {auto_renew: "yes"}));  // the renewals that already happened stay
     this._ownerPrivate("investments", data.id, data, inv);
     this._localEdit("investments", id, inv);
     return id;
   }
-  listInvestments(asof = todayIso()) {
+  getInvestment(id) {
+    const i = this.data.investments[id];
+    if (!i || i.deleted) throw new ValidationError("Investment not found");
+    return Object.assign({}, i);
+  }
+  /** Answer for a matured deposit: was it renewed (and keeps renewing), or did it stop? */
+  setRenew(id, renew) {
+    const inv = this.getInvestment(id);
+    this._localEdit("investments", id, renew ? {auto_renew: "yes"} : {auto_renew: "no", renew_count: renewalsDone(inv)});
+  }
+  /** Correct one renewal: what the bank really used. Empty boxes go back to the calculated figures. */
+  saveRenewal(data) {
+    const inv = this.getInvestment(data.id), n = Math.trunc(num(data.n, "Renewal", 1, 1200)), blank = k => data[k] === null || data[k] === undefined || data[k] === "";
+    if (n > renewalsDone(inv)) throw new ValidationError("That renewal has not happened yet");
+    const fix = {}, fixes = fixesOf(inv), out = {};
+    if (!blank("amount")) { fix.amount = num(data.amount, "Amount renewed", 1, 1e11); if (flag(data.moved)) fix.moved = 1; }
+    if (!blank("rate")) fix.rate = num(data.rate, "Interest rate", 0, 100);
+    if (!blank("fd_number")) fix.fd_number = str(data.fd_number).slice(0, 60);
+    delete fixes[n];
+    if (Object.keys(fix).length) fixes[n] = fix;
+    Object.keys(fixes).sort((a, b) => a - b).forEach(k => { out[k] = fixes[k]; });
+    this._localEdit("investments", inv.id, {renewals: Object.keys(out).length ? JSON.stringify(out) : ""});
+  }
+  /** Every investment, with what is still owed to the bank for money taken from it. */
+  listInvestments(asof = todayIso()) { return this.connections(asof).investments; }
+  _live(table, f = () => true) {
+    return this.rows(table).filter(r => !r.deleted && f(r)).sort((a, b) => ((a.entered_at || "") < (b.entered_at || "") ? -1 : (a.entered_at || "") > (b.entered_at || "") ? 1 : a.id < b.id ? -1 : 1));
+  }
+  _invViews(asof) {
     return this.rows("investments").filter(r => !r.deleted).map(r => investmentView(r, asof))
       .sort((a, b) => (a.start_date < b.start_date ? 1 : a.start_date > b.start_date ? -1 : 0));
   }
+  connections(asof = todayIso()) {
+    return connect(this._invViews(asof), this._loanViews(asof), this._live("takings"), this._live("paybacks"), this._live("links"), asof);
+  }
+  /** Everything the Summary page needs: connections() plus interest by month. */
+  summary(asof = todayIso()) {
+    const res = this.connections(asof), pays = {};
+    this._live("payments").forEach(p => (pays[p.loan_id] = pays[p.loan_id] || []).push(p));
+    res.investments.forEach(i => { const m = investmentMonths(i, asof); i.by_month = m.earned; i.got_by_month = m.got; });
+    res.loans.forEach(x => { x.by_month = loanMonths(x, pays[x.id] || [], asof); });
+    return res;
+  }
+  getTaking(id) {
+    const t = this.data.takings[id];
+    if (!t || t.deleted) throw new ValidationError("That entry was not found");
+    return Object.assign({}, t);
+  }
+  /** Take money from an investment (or correct an entry). */
+  saveTaking(data, check = true) {
+    const id = data.id || newId(), old = this.data.takings[id], inv = this.getInvestment(old && check ? old.inv_id : data.inv_id);
+    const view = investmentView(inv, todayIso()), blank = data.rate === null || data.rate === undefined || data.rate === "";
+    const row = {inv_id: inv.id, date: d(data.date, "Date"), amount: num(data.amount, "Amount", 1, 1e11),
+      rate: blank ? view.take_rate_now : num(data.rate, "Interest rate", 0, 100),
+      compounding: perYear(data.compounding, -1) >= 0 ? data.compounding : view.take_compounding_now,
+      due_date: data.due_date ? d(data.due_date, "Expected return date") : null, note: str(data.note), tags: tags(data.tags),
+      entered_at: (old && old.entered_at) || data.entered_at || nowUtc()};
+    if (check) {
+      const backs = t => this._live("paybacks", p => p.taking_id === t);
+      if (row.date > todayIso()) throw new ValidationError("The date can't be in the future");
+      if (row.date < inv.start_date) throw new ValidationError("That is before the investment started");
+      if (inv.status === "closed" && inv.closed_date && row.date > inv.closed_date) throw new ValidationError("This investment was already closed on that date");
+      if (row.due_date && row.due_date < row.date) throw new ValidationError("Expected return date must be after the date you took the money");
+      if (backs(id).some(p => p.date < row.date)) throw new ValidationError("Some of it was already paid back before that date");
+      const linked = this._live("links", k => k.taking_id === id).reduce((a, k) => a + k.amount, 0);
+      if (linked > row.amount + 0.5) throw new ValidationError(`${rs(linked)} of it is linked to lending. Change the links first.`);
+      const others = this._live("takings", t => t.inv_id === inv.id && t.id !== id && t.date <= row.date)
+        .reduce((a, t) => a + takingLedger(t, backs(t.id), row.date).summary.total_due, 0);
+      const worth = investmentView(Object.assign({}, inv, {status: "active"}), row.date).value_today;
+      if (row.amount + others > worth + 1)
+        throw new ValidationError(`This investment was worth ${rs(worth)} on that date${others ? ` and ${rs(others)} was already taken` : ""}. You can't take more than that.`);
+    }
+    this._localEdit("takings", id, row);
+    return id;
+  }
+  /** Pay money back to the bank. mode "all" settles it; "part" leaves the rest running. */
+  savePayback(data, check = true) {
+    const t = this.getTaking(data.taking_id), id = data.id || newId(), old = this.data.paybacks[id];
+    const row = {taking_id: t.id, inv_id: t.inv_id, date: d(data.date, "Date"), amount: num(data.amount, "Amount", 0.01, 1e11),
+      mode: data.mode === "all" ? "all" : "part", note: str(data.note), entered_at: (old && old.entered_at) || data.entered_at || nowUtc()};
+    if (check) {
+      if (row.date > todayIso()) throw new ValidationError("The date can't be in the future");
+      if (row.date < t.date) throw new ValidationError("That is before the money was taken");
+      const rest = this._live("paybacks", p => p.taking_id === t.id && p.id !== id);
+      if (rest.some(p => p.mode === "all")) throw new ValidationError("This is already paid back in full");
+      if (row.mode === "all" && rest.some(p => p.date > row.date)) throw new ValidationError("There is a later payment. Delete it first, or choose a later date.");
+      const now = takingLedger(t, rest, row.date).summary;
+      if (!now.total_due) throw new ValidationError("Nothing was owed on that date");
+      if (row.mode === "all" && row.amount < now.outstanding - 1)
+        throw new ValidationError(`${rs(now.outstanding)} of the money taken is still out. Choose “Part of it” to pay back less.`);
+      if (row.mode === "part" && row.amount > now.total_due + 1)
+        throw new ValidationError(`Only ${rs(now.total_due)} was owed on that date. If the bank took more, choose “Everything”.`);
+    }
+    this._localEdit("paybacks", id, row);
+    return id;
+  }
+  /** Say that money taken from an investment was lent to someone: `amount` of it went into that loan. */
+  saveLink(data, check = true) {
+    const t = this.getTaking(data.taking_id), loan = this.getLoan(data.loan_id), live = this._live("links");
+    const same = live.find(k => k.taking_id === t.id && k.loan_id === loan.id), id = data.id || (same ? same.id : newId()), old = this.data.links[id];
+    const amount = num(data.amount, "Amount", 1, 1e11), sum = f => live.filter(k => k.id !== id && f(k)).reduce((a, k) => a + k.amount, 0);
+    if (check) {
+      const used = sum(k => k.taking_id === t.id), other = sum(k => k.loan_id === loan.id);
+      if (used + amount > t.amount + 0.5) throw new ValidationError(`Only ${rs(Math.max(0, t.amount - used))} of the money taken is not linked yet`);
+      const lent = loanLedger(loan, this.paymentsFor(loan.id), todayIso()).summary.lent;
+      if (other + amount > lent + 0.5) throw new ValidationError(`Only ${rs(Math.max(0, lent - other))} of this loan is not linked yet`);
+    }
+    this._localEdit("links", id, {taking_id: t.id, inv_id: t.inv_id, loan_id: loan.id, amount, entered_at: (old && old.entered_at) || data.entered_at || nowUtc()});
+    return id;
+  }
+  /** Archive money taken (with its paybacks and links), one payback, or one link. */
+  deleteEntry(table, id) {
+    if (!["takings", "paybacks", "links"].includes(table)) throw new ValidationError("bad table");
+    if (table === "takings") { this._archive("paybacks", "taking_id", id); this._archive("links", "taking_id", id); }
+    this._archive(table, "id", id);
+  }
+  _archive(table, col, value) { this.rows(table).filter(r => r[col] === value && !r.deleted).forEach(r => this._localEdit(table, r.id, {deleted: 1})); }
 
   saveLoan(data) {
     const id = data.id || newId();
@@ -211,10 +535,13 @@ class Store {
   reopenLoan(id) { this.getLoan(id); this._localEdit("loans", id, {status: "open", closed_date: null, close_note: ""}); }
   deleteRow(table, id) {
     if (!["investments", "loans"].includes(table)) throw new ValidationError("bad table");
-    if (table === "loans") this.rows("payments").filter(p => p.loan_id === id && !p.deleted).forEach(p => this._localEdit("payments", p.id, {deleted: 1}));
+    if (table === "loans") { this._archive("payments", "loan_id", id); this._archive("links", "loan_id", id); }
+    else ["links", "paybacks", "takings"].forEach(t => this._archive(t, "inv_id", id));
     if (this.data[table][id]) this._localEdit(table, id, {deleted: 1});
   }
-  listLoans(asof = todayIso()) {
+  /** Every loan, with the bank's interest on money taken from investments for it. */
+  listLoans(asof = todayIso()) { return this.connections(asof).loans; }
+  _loanViews(asof) {
     const pays = {};
     this.rows("payments").filter(p => !p.deleted).forEach(p => (pays[p.loan_id] = pays[p.loan_id] || []).push(p));
     return this.rows("loans").filter(l => !l.deleted).map(row => {
@@ -227,8 +554,8 @@ class Store {
     }).sort((a, b) => (a.start_date < b.start_date ? 1 : a.start_date > b.start_date ? -1 : 0));
   }
   loanDetail(id, asof = todayIso()) {
-    const loan = this.getLoan(id), {summary, rows} = loanLedger(loan, this.paymentsFor(id), asof);
-    return {loan: Object.assign(loan, summary), payments: rows};
+    const {rows} = loanLedger(this.getLoan(id), this.paymentsFor(id), asof), c = this.connections(asof);
+    return {loan: c.loans.find(x => x.id === id), payments: rows, links: c.links.filter(k => k.loan_id === id), can_link: c.takings.some(t => t.unlinked > 0.5)};
   }
 
   // ---- family sync bookkeeping (mirrors finance_core.py)
@@ -236,7 +563,9 @@ class Store {
     const out = [];
     for (const [table, fields] of Object.entries(TABLES)) {
       this.rows(table).filter(r => r.dirty).sort((a, b) => (a.updated_at < b.updated_at ? -1 : 1)).forEach(r => {
-        const data = {}; fields.forEach(f => { data[f] = r[f] === undefined ? null : r[f]; });
+        const data = {}; fields.forEach(f => {
+          const v = r[f] === undefined ? null : r[f];
+          if (v !== null || table !== "investments" || !OPTIONAL_FIELDS.includes(f)) data[f] = v; });
         out.push({table, id: r.id, base_version: r.version || 0, local_rev: r.local_rev || 0, deleted: r.deleted ? 1 : 0, private: r.private || 0, data});
       });
     }
@@ -257,7 +586,8 @@ class Store {
     if (fields.includes("private")) vals.private = rec.visible_to ? 1 : 0;
     Object.assign(vals, {id: rec.id, version: parseInt(rec.version || 0, 10), deleted: rec.deleted ? 1 : 0, created_by: rec.created_by || "",
       updated_by: rec.updated_by || "", updated_at: rec.updated_at || "", dirty: 0});
-    const defaults = {principal: 0, rate: 0, start_date: "1970-01-01", name: "", borrower: "", amount: 0, date: "1970-01-01", kind: "interest", loan_id: ""};
+    const defaults = {principal: 0, rate: 0, start_date: "1970-01-01", name: "", borrower: "", amount: 0, date: "1970-01-01", kind: "interest", loan_id: "",
+      inv_id: "", taking_id: "", mode: "part", compounding: "yearly"};
     Object.entries(defaults).forEach(([f, v]) => { if (fields.includes(f) && (vals[f] === null || vals[f] === undefined) && !(ex && ex[f] !== undefined && !(f in data))) vals[f] = v; });
     if (ex) Object.assign(ex, vals); else this.data[table][rec.id] = Object.assign({local_rev: 0}, vals);
     return true;
@@ -265,29 +595,36 @@ class Store {
   removeLocal(table, ids) {
     ids.forEach(id => {
       delete this.data[table][id];
-      if (table === "loans") this.rows("payments").filter(p => p.loan_id === id).forEach(p => delete this.data.payments[p.id]);
+      const drop = (t, col) => this.rows(t).filter(r => r[col] === id).forEach(r => delete this.data[t][r.id]);
+      if (table === "loans") { drop("payments", "loan_id"); drop("links", "loan_id"); }
+      if (table === "investments") ["takings", "paybacks", "links"].forEach(t => drop(t, "inv_id"));
     });
   }
 
   // ---- backup (same file format as the desktop "Backup" button)
   backup() {
     const strip = r => { const o = Object.assign({}, r); delete o.dirty; delete o.local_rev; return o; };
-    return {app: "Expense Tracker", kind: "finance-backup", version: 2, exported_at: new Date().toISOString().slice(0, 19),
+    return {app: "Expense Tracker", kind: "finance-backup", version: 3, exported_at: new Date().toISOString().slice(0, 19),
       investments: this.rows("investments").filter(r => !r.deleted).map(strip),
       loans: this.rows("loans").filter(r => !r.deleted).map(strip),
-      loan_payments: this.rows("payments").filter(r => !r.deleted).sort((a, b) => ((a.entered_at || "") < (b.entered_at || "") ? -1 : 1)).map(strip)};
+      loan_payments: this.rows("payments").filter(r => !r.deleted).sort((a, b) => ((a.entered_at || "") < (b.entered_at || "") ? -1 : 1)).map(strip),
+      takings: this._live("takings").map(strip), paybacks: this._live("paybacks").map(strip), links: this._live("links").map(strip)};
   }
   restore(data, mode = "merge") {
     if (!data || typeof data !== "object" || data.kind !== "finance-backup") throw new ValidationError("This file is not a Money Manager investments/lending backup");
     const snapshot = JSON.stringify(this.data), counts = {};
     try {
       if (mode === "replace") ["investments", "loans"].forEach(t => this.rows(t).filter(r => !r.deleted).forEach(r => this.deleteRow(t, r.id)));
-      counts.investments = (data.investments || []).map(i => { const id = this.saveInvestment(Object.assign({}, i)); this.data.investments[id].deleted = 0; return id; }).length;
+      counts.investments = (data.investments || []).map(i => {
+        // an older backup: keep its figures as they were, and ask about matured ones
+        const id = this.saveInvestment(Object.assign(this.data.investments[i.id] ? {} : {auto_renew: null}, i)); this.data.investments[id].deleted = 0; return id; }).length;
       counts.loans = (data.loans || []).map(l => {
         const id = this.saveLoan(Object.assign({}, l)); this.data.loans[id].deleted = 0;
         if (l.status === "closed") this._localEdit("loans", id, {status: "closed", closed_date: l.closed_date, close_note: l.close_note || ""});
         return id; }).length;
       counts.loan_payments = (data.loan_payments || []).map(p => { const id = this.addPayment(Object.assign({}, p)); this.data.payments[id].deleted = 0; return id; }).length;
+      for (const [t, save] of [["takings", "saveTaking"], ["paybacks", "savePayback"], ["links", "saveLink"]])
+        counts[t] = (data[t] || []).map(r => { const id = this[save](Object.assign({}, r), false); this.data[t][id].deleted = 0; return id; }).length;
     } catch (e) { this.data = JSON.parse(snapshot); throw e; }  // all or nothing
     return counts;
   }
@@ -324,6 +661,9 @@ function makeClient(url, token, fetchImpl, label = "family sheet") {
 function labelOf(table, data) {
   if (table === "investments") return `${data.name || data.kind}${data.institution ? ` (${data.institution})` : ""}`;
   if (table === "loans") return `Loan to ${data.borrower}`;
+  if (table === "takings") return `₹${data.amount} taken on ${data.date}`;
+  if (table === "paybacks") return `₹${data.amount} paid back on ${data.date}`;
+  if (table === "links") return `₹${data.amount} linked to lending`;
   return `${data.kind} ₹${data.amount} on ${data.date}`;
 }
 async function sync(store, call, batch = 150) {
@@ -345,7 +685,7 @@ async function sync(store, call, batch = 150) {
     }
     await store.save();
   }
-  const res = await call("pull", {since: parseInt(store.cfg.family_cursor || 0, 10)});
+  const res = await call("pull", {since: store.cfg.family_schema === SYNC_SCHEMA ? parseInt(store.cfg.family_cursor || 0, 10) : 0});
   for (const table of Object.keys(TABLES)) {
     for (const rec of (res.rows || {})[table] || []) if (store.applyRemote(table, rec)) report.pulled++;
     const ids = (res.removed || {})[table] || [];
@@ -354,6 +694,8 @@ async function sync(store, call, batch = 150) {
   report.cursor = parseInt(res.rev || store.cfg.family_cursor || 0, 10);
   report.members = res.members || [];
   store.cfg.family_cursor = report.cursor;
+  // Only once the sheet's script knows the new lists; until then everything is downloaded again each time.
+  if ((res.rows || {}).takings) store.cfg.family_schema = SYNC_SCHEMA;
   store.cfg.family_members = report.members;
   store.cfg.family_last_sync = new Date().toISOString();
   await store.save();
@@ -768,7 +1110,7 @@ async function expSync(store, call, onProgress = () => {}, maxScans = 40) {
   return report;
 }
 
-root.MM = {COMPOUNDING, PAY_KINDS, INV_KINDS, TABLES, ValidationError, FamilyError, fdValue, investmentView, loanLedger, dailyRate,
+root.MM = {COMPOUNDING, PAY_KINDS, INV_KINDS, TABLES, ValidationError, FamilyError, fdValue, investmentView, investmentMonths, loanLedger, loanMonths, takingLedger, TAKE_RATE, addMonths, dailyRate,
   Store, sync, makeClient, checkUrl, settings, labelOf, idbPersistence, todayIso, daysBetween, nowUtc, newId, num, tags,
   EXP_CATEGORIES, NON_SPEND, categorize, ExpenseStore, expSync, accountBook, accountOf, cleanAcct, cleanManual, manualTx, gmailLink, txStamp};
 })(typeof window !== "undefined" ? window : globalThis);

@@ -2,8 +2,8 @@
  * Money data is never cached here (it lives in IndexedDB and in the family sheet).
  * Updates: files are served from cache instantly and refreshed in the background; bump VERSION
  * when publishing a new release so old caches are cleared. */
-const VERSION = "mm-1.5.1";
-const SHELL = ["./", "index.html", "core.js", "app.js", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
+const VERSION = "mm-1.6.0";
+const SHELL = ["./", "index.html", "core.js", "connect.js", "app.js", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
