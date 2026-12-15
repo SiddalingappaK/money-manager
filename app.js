@@ -7,15 +7,20 @@ const inr = (n, dp = 0) => { const v = Number(n || 0), s = Math.abs(v).toLocaleS
   return (v < 0 && /[1-9]/.test(s) ? "-₹" : "₹") + s; };  // -₹1,200 (not ₹-1,200); never "-₹0"
 const short = v => v >= 1e7 ? (v / 1e7).toFixed(1).replace(/\.0$/, "") + "Cr" : v >= 1e5 ? (v / 1e5).toFixed(1).replace(/\.0$/, "") + "L" : v >= 1e3 ? (v / 1e3).toFixed(1).replace(/\.0$/, "") + "k" : String(Math.round(v));
 const pct = v => `${(+v).toLocaleString("en-IN", {maximumFractionDigits: 2})}%`;
-const d8 = s => s ? new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: "2-digit", month: "short", year: "numeric"}) : "—";
+// Every date on screen, in files and in messages is DD-MM-YYYY (stored as YYYY-MM-DD).
+const dmy = x => { if (x instanceof Date) return isNaN(x) ? "" : `${String(x.getDate()).padStart(2, "0")}-${String(x.getMonth() + 1).padStart(2, "0")}-${x.getFullYear()}`;
+  const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(String(x ?? "")); return m ? `${m[3]}-${m[2]}-${m[1]}` : String(x ?? ""); };
+const d8 = s => s ? dmy(s) : "—";
+const dayTime = x => { const t = new Date(x); return isNaN(t) ? "" : `${dmy(t)}, ${t.toLocaleTimeString("en-IN", {hour: "numeric", minute: "2-digit", hour12: true})}`; };
+const datesIn = s => String(s ?? "").replace(/\b(\d{4})-(\d\d)-(\d\d)\b/g, "$3-$2-$1");  // dates inside a text
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.6.1";
+const APP_VERSION = "1.7.0";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
-  fl: {q: "", status: "open", owner: "", middleman: "", tags: new Set(), overdue: false, overdueDays: 35, from: "", to: "", sort: "total_due"},
+  fl: {q: "", status: "open", owner: "", middleman: "", tags: new Set(), overdue: false, overdueDays: 365, from: "", to: "", sort: "total_due"},
   fi: {q: "", status: "active", owner: "", kind: "", inst: "", holder: "", tags: new Set(), within: "", sort: "maturity_date", by: "institution"},
   ex: null, exPersist: null, exSyncing: false, exError: "", exErrorCode: "", exLeft: 0,
   // Expenses: range and acct (top) drive totals, charts and list; kind (a tapped total), cat, min and q only filter the list.
@@ -212,7 +217,7 @@ function exRange() {
     "3m": [isoD(new Date(y, m - 2, 1)), isoD(t)], "6m": [isoD(new Date(y, m - 5, 1)), isoD(t)],
     "12m": [isoD(new Date(y, m - 11, 1)), isoD(t)]}[f.range] || ["0000-00-00", "9999-99-99"];
 }
-const shortD = s => new Date(s + "T00:00:00").toLocaleDateString("en-IN", {day: "numeric", month: "short", year: s.slice(0, 4) === today().slice(0, 4) ? undefined : "2-digit"});
+const shortD = dmy;
 function exPrevRange(f, t) {
   if (f.startsWith("0000")) return null;
   const a = new Date(f + "T00:00:00"), b = new Date(t + "T00:00:00"), days = Math.round((b - a) / 864e5) + 1;
@@ -251,7 +256,7 @@ function markText(t) {
 }
 const markDot = t => t.mark ? `<i class="bm ${t.mark}" role="img" aria-label="${esc(MARK_WORD[t.mark])}"></i>` : "";
 const balWord = a => a.kind === "card" ? "Available limit" : "Balance";
-const stampText = s => new Date(s).toLocaleString("en-IN", {day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true});
+const stampText = dayTime;
 const mainAccounts = accts => accts.filter(a => !a.part_of);
 function accountsBlock(accts) {
   const main = mainAccounts(accts); if (!main.length) return "";
@@ -385,7 +390,7 @@ function renderExpenses() {
   document.querySelectorAll("#eAccts [data-acct]").forEach(b => b.onclick = () => accountSheet(b.dataset.acct));
   if ($("eMore")) $("eMore").onclick = () => { S.fe.shown += 300; renderExpenses(); };
   if ($("eSkip")) $("eSkip").onclick = e => { e.preventDefault(); skippedSheet(); };
-  if ($("eCsv")) $("eCsv").onclick = e => { e.preventDefault(); shareCsv(`expenses_${from.startsWith("0000") ? "all" : from + "_to_" + to}.csv`,
+  if ($("eCsv")) $("eCsv").onclick = e => { e.preventDefault(); shareCsv(`expenses_${from.startsWith("0000") ? "all" : dmy(from) + "_to_" + dmy(to)}.csv`,
     ["Date", "Time (email received)", "Payee", "Amount", "Type", "Category", "Account", "Paid from/to", "Counted", "Expected balance after", "Balance check"],
     rows.filter(t => !isBalRow(t)).reverse().map(t => [t.date, txTime(t, true), t.payee, t.amount.toFixed(2), t.direction, t.category, t.account_name, t.instrument, t.ignored ? "no" : "yes",
       t.bal === null ? "" : t.bal.toFixed(2), CSV_MARK[t.mark] || ""])); };
@@ -393,13 +398,13 @@ function renderExpenses() {
 }
 const exportLink = () => `<a href="#" id="eCsv">Export these as CSV</a>`;
 function exStatusLine() {
-  const c = S.ex.cfg, t = c.exp_last_sync ? new Date(c.exp_last_sync).toLocaleString("en-IN", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "never";
+  const c = S.ex.cfg, t = c.exp_last_sync ? dayTime(c.exp_last_sync) : "never";
   const msg = S.exSyncing ? `Reading bank emails…${S.exLeft ? ` ${S.exLeft} left` : ""}` : S.exError ? esc(S.exError) : `Up to date · ${t}`;
   return `<button class="status ${S.exSyncing ? "busy" : S.exError ? "warn" : ""}" id="exStatus" type="button"><span>${msg}</span>${S.exSyncing ? "" : ` <span class="sub">Tap to refresh</span>`}</button>`;
 }
 function dayLabel(d) {
   const t = today(), y = new Date(); y.setDate(y.getDate() - 1);
-  return d === t ? "Today" : d === isoD(y) ? "Yesterday" : new Date(d + "T00:00:00").toLocaleDateString("en-IN", {weekday: "short", day: "numeric", month: "short", year: d.slice(0, 4) === t.slice(0, 4) ? undefined : "numeric"});
+  return d === t ? "Today" : d === isoD(y) ? "Yesterday" : `${new Date(d + "T00:00:00").toLocaleDateString("en-IN", {weekday: "short"})}, ${dmy(d)}`;
 }
 const initials = s => (String(s || "?").replace(/[^A-Za-z0-9\s]/g, " ").trim().split(/\s+/).filter(w => !/^(mr|mrs|ms|dr|www|com|the)$/i.test(w)).slice(0, 2).map(w => w[0]).join("") || "₹").toUpperCase();
 const avColor = s => `var(--c${[...String(s || "")].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % 8 + 1})`;
@@ -407,9 +412,9 @@ const avColor = s => `var(--c${[...String(s || "")].reduce((h, ch) => (h * 31 + 
 function txTime(t, csv) {
   const d = t.received_at ? new Date(t.received_at) : null; if (!d || isNaN(d)) return "";
   const same = isoD(d) === t.date;
-  if (csv) { const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; return same ? hm : `${isoD(d)} ${hm}`; }
+  if (csv) { const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; return same ? hm : `${dmy(d)} ${hm}`; }
   const tm = d.toLocaleTimeString("en-IN", {hour: "numeric", minute: "2-digit", hour12: true});
-  return same ? tm : `email ${d.toLocaleDateString("en-IN", {day: "numeric", month: "short"})}, ${tm}`;
+  return same ? tm : `email ${dmy(d)}, ${tm}`;
 }
 const isBalRow = t => t.direction === "balance";
 function txRow(t) {
@@ -436,7 +441,7 @@ function exCharts(spend, first, last, days) {
   const lab = k => { const d = new Date((unit === "month" ? k + "-01" : k) + "T00:00:00");
     return unit === "month" ? d.toLocaleDateString("en-IN", {month: "narrow"}) : String(d.getDate()); };
   const long = k => { const d = new Date((unit === "month" ? k + "-01" : k) + "T00:00:00");
-    return unit === "month" ? d.toLocaleDateString("en-IN", {month: "long", year: "numeric"}) : (unit === "week" ? "Week of " : "") + d.toLocaleDateString("en-IN", {day: "numeric", month: "short"}); };
+    return unit === "month" ? d.toLocaleDateString("en-IN", {month: "long", year: "numeric"}) : (unit === "week" ? "Week of " : "") + dmy(d); };
   stackedCols($("eCol"), buckets.map(k => ({label: lab(k), title: long(k), parts: CAT_SLOTS.map(c => [c, by[k][c] || 0]),
     total: Object.values(by[k]).reduce((a, b) => a + b, 0)})), "Spending over time, by category");
   const cats = {}; spend.forEach(t => { const c = cats[t.category] ||= {n: 0, s: 0}; c.n++; c.s += t.amount; });
@@ -645,7 +650,8 @@ function redrawExpenses() {
 }
 
 // ================================================================== LENDING
-const isOverdue = l => l.status === "open" && l.days_since_payment > S.fl.overdueDays;
+const isOverdue = l => l.status === "open" && l.days_since_payment >= S.fl.overdueDays;
+const daysText = n => n === 365 ? "1 year" : `${n} days`;
 function filteredLoans(all) {
   const f = S.fl, q = f.q.trim().toLowerCase();
   return all.filter(l => (f.status === "all" || l.status === f.status) && (!f.owner || ownerOf(l) === f.owner) &&
@@ -668,7 +674,7 @@ function renderLending() {
     ["Principal outstanding", inr(sum("outstanding", open)), `${open.length} open loan(s)`, "--c2"],
     ["Interest received", inr(sum("interest_paid")), "for the loans shown", "--c6"],
     ["Expected / month", inr(sum("monthly_interest", open)), "on current balances", "--c3"],
-    ["Overdue", String(od.length), `no payment > ${S.fl.overdueDays} days`, "--c8"],
+    ["Overdue", String(od.length), `no payment for ${daysText(S.fl.overdueDays)} or more`, "--c8"],
   ]) : "") + `
     <div class="seg" id="lStatus">${[["open", "Open"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => `<button data-v="${v}" class="${S.fl.status === v ? "on" : ""}">${l}</button>`).join("")}</div>
     <div class="bar"><input type="search" id="lq" placeholder="Search loans" aria-label="Search borrower, middleman or tag" title="Search borrower, middleman or tag" value="${esc(S.fl.q)}">
@@ -702,7 +708,7 @@ function loanCard(l) {
     <div class="row sub"><span>${l.middleman ? `via ${esc(l.middleman)}` : "direct"} · ${esc(moneyOf(l))}${waiting(l)}</span><span>to collect</span></div>
     <div class="mini"><span>Lent <b>${inr(l.lent)}</b></span><span>${pct(l.rate)}/${l.rate_unit === "month" ? "mo" : "yr"}</span>
       <span>Interest due <b ${l.interest_due > 0.5 ? `class="due"` : `style="color:var(--good)"`}>${l.interest_due < -0.5 ? "−" + inr(-l.interest_due) + " adv." : inr(l.interest_due)}</b></span>
-      ${l.status === "closed" ? `<span class="badge grey">Closed ${d8(l.closed_date)}</span>` : `<span class="badge ${od ? "red" : "green"}">${last}</span>`}</div>
+      ${l.status === "closed" ? `<span class="badge grey">Closed ${d8(l.closed_date)}</span>` : `<span class="badge ${od ? "red" : l.last_payment ? "green" : "grey"}">${last}</span>`}</div>
     ${tagsOf(l.tags).length ? `<div style="margin-top:6px">${tagsOf(l.tags).map(t => `<span class="tag sm">${esc(t)}</span>`).join("")}</div>` : ""}</div></button>`;
 }
 function loanFilterSheet(all) {
@@ -712,12 +718,12 @@ function loanFilterSheet(all) {
     ${field("Whose money", sel("owner", [["", "Everyone's"], ...uniq(all.map(ownerOf))], f.owner))}
     ${field("Middleman", sel("middleman", [["", "All"], ...uniq(all.map(l => l.middleman || "(direct)"))], f.middleman))}
     ${field("Lent from", inp("from", f.from, 'type="date"'))}${field("Lent to", inp("to", f.to, 'type="date"'))}
-    <label class="check full"><input type="checkbox" name="overdue" ${f.overdue ? "checked" : ""}> Only overdue (no payment for more than <input name="days" value="${f.overdueDays}" inputmode="numeric" style="width:64px;padding:6px;margin:0 4px"> days)</label>
+    <label class="check full"><input type="checkbox" name="overdue" ${f.overdue ? "checked" : ""}> Only overdue (no payment for <input name="days" value="${f.overdueDays}" inputmode="numeric" style="width:64px;padding:6px;margin:0 4px"> days or more)</label>
     <div class="full"><div class="sub" style="margin-bottom:6px">Tags (all selected must match)</div><div id="ftags">${uniq(all.flatMap(l => tagsOf(l.tags))).map(t => `<span class="tag${f.tags.has(t) ? " on" : ""}" data-t="${esc(t)}">${esc(t)}</span>`).join("") || `<span class="sub">No tags yet</span>`}</div></div>
     </div><div class="acts"><button value="clear" class="btn">Clear</button><button value="ok" class="btn primary grow">Show results</button></div>`,
     async (fd, act) => {
       if (act === "clear") Object.assign(f, {owner: "", middleman: "", from: "", to: "", overdue: false, sort: "total_due"}), f.tags.clear();
-      else Object.assign(f, {sort: fd.sort, owner: fd.owner, middleman: fd.middleman, from: fd.from, to: fd.to, overdue: !!fd.overdue, overdueDays: Math.max(1, +fd.days || 35)});
+      else Object.assign(f, {sort: fd.sort, owner: fd.owner, middleman: fd.middleman, from: fd.from, to: fd.to, overdue: !!fd.overdue, overdueDays: Math.max(1, +fd.days || 365)});
       closeSheet(); render();
     },
     fm => fm.querySelectorAll("#ftags .tag").forEach(t => t.onclick = () => { t.classList.toggle("on"); f.tags.has(t.dataset.t) ? f.tags.delete(t.dataset.t) : f.tags.add(t.dataset.t); }));
@@ -728,16 +734,16 @@ function ownerFields(v, rows) {
 }
 function metaLine(r) {
   if (!r || !r.created_by) return "";
-  const when = r.updated_at ? new Date(r.updated_at).toLocaleString("en-IN", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "";
+  const when = r.updated_at ? dayTime(r.updated_at) : "";
   return `<div class="hint">Added by <b>${esc(r.created_by)}</b>${r.updated_by && when ? ` · changed by <b>${esc(r.updated_by)}</b>, ${esc(when)}` : ""}${r.dirty ? ` · <span class="badge amber">not uploaded yet</span>` : ""}</div>`;
 }
 function loanSheet(l = null, prefill = {}, after = null) {
-  const v = Object.assign({rate_unit: "month", start_date: today()}, l || {}, prefill), rows = S.store.listLoans(asof());
+  const v = Object.assign({rate_unit: "year", start_date: today()}, l || {}, prefill), rows = S.store.listLoans(asof());
   if (l) sheetNext = {table: "loans", id: l.id, label: `Loan to ${l.borrower}`};
   openSheet(`<h2>${l ? "Edit loan" : "Lend money"}</h2><div class="fields">
     ${field("Given to (borrower)", inp("borrower", v.borrower, 'required list="dlB" autocomplete="off"'), "full")}
     ${field("Amount lent (₹)", inp("principal", v.principal, 'required inputmode="decimal"'))}${field("Date lent", inp("start_date", v.start_date, 'type="date" required'))}
-    ${field("Interest rate (%)", inp("rate", v.rate, 'required inputmode="decimal" placeholder="e.g. 2"'))}${field("Per (₹ per ₹100)", sel("rate_unit", [["month", "month"], ["year", "year"]], v.rate_unit))}
+    ${field("Interest rate (%)", inp("rate", v.rate, 'required inputmode="decimal" placeholder="e.g. 24"'))}${field("Per (₹ per ₹100)", sel("rate_unit", [["year", "year"], ["month", "month"]], v.rate_unit))}
     ${field("Middleman", inp("middleman", v.middleman, 'list="dlM" placeholder="empty if direct"'))}${field("Expected back (optional)", inp("due_date", v.due_date, 'type="date"'))}
     ${ownerFields(v, rows)}
     ${field("Tags (comma separated)", inp("tags", v.tags, 'placeholder="village, business"'), "full")}
@@ -951,7 +957,7 @@ function fmtChanges(ch) {
   const keys = Object.keys(ch || {}).filter(k => !["loan_id", "inv_id", "taking_id", "entered_at", "renew_count"].includes(k) && !(ch[k][0] === null && empty(ch[k][1])));
   const WORDS = {auto_renew: {yes: "renews", no: "stops", ask: "ask me"}, mode: {all: "everything", part: "a part"}};
   const fixes = x => { try { return Object.entries(JSON.parse(x)).map(([n, f]) => `renewal ${n}: ${[f.amount != null && inr(f.amount, 2), f.rate != null && pct(f.rate), f.fd_number].filter(Boolean).join(", ")}`).join("; "); } catch (e) { return String(x); } };
-  const v = (x, k) => x && k === "renewals" ? fixes(x) : WORDS[k] && WORDS[k][x] ? WORDS[k][x] : x === null || x === undefined || x === "" ? "—" : x === true ? "yes" : x === false ? "no" : ["principal", "amount", "closed_amount"].includes(k) && !isNaN(+x) ? inr(+x, 2) : String(x);
+  const v = (x, k) => x && k === "renewals" ? fixes(x) : WORDS[k] && WORDS[k][x] ? WORDS[k][x] : x === null || x === undefined || x === "" ? "—" : x === true ? "yes" : x === false ? "no" : ["principal", "amount", "closed_amount"].includes(k) && !isNaN(+x) ? inr(+x, 2) : /^\d{4}-\d\d-\d\d$/.test(x) ? dmy(x) : String(x);
   return keys.map(k => `${esc(FIELD_NAME[k] || k.replace(/_/g, " "))}: ${ch[k][0] === null ? "" : esc(v(ch[k][0], k)) + " → "}<b>${esc(v(ch[k][1], k))}</b>`).join(" · ");
 }
 async function historySheet(recordId, title, back) {
@@ -962,8 +968,8 @@ async function historySheet(recordId, title, back) {
   const B = {created: "green", changed: "blue", archived: "red", restored: "amber"};
   openSheet(`<h2>${esc(title)}</h2><p class="hint">Who changed what, and when. Nothing is erased; deleting archives.</p>
     ${items.map(h => `<div class="hist-e"><div class="row"><span><b>${esc(h.member)}</b> <span class="badge ${B[h.action] || "grey"}">${esc(h.action)}</span></span>
-      <span class="sub">${esc(new Date(h.time).toLocaleString("en-IN", {day: "numeric", month: "short", year: "2-digit", hour: "2-digit", minute: "2-digit"}))}</span></div>
-      <div>${esc(h.label)}</div>${h.table === "members" ? "" : `<div class="ch">${fmtChanges(h.changes)}</div>`}</div>`).join("") || `<p class="hint">No history yet. Changes appear after they upload.</p>`}
+      <span class="sub">${esc(dayTime(h.time))}</span></div>
+      <div>${esc(datesIn(h.label))}</div>${h.table === "members" ? "" : `<div class="ch">${fmtChanges(h.changes)}</div>`}</div>`).join("") || `<p class="hint">No history yet. Changes appear after they upload.</p>`}
     <div class="acts">${back ? `<button value="back" class="btn" formnovalidate>Back</button>` : ""}<button value="cancel" class="btn grow" formnovalidate>Close</button></div>`,
     async (fd, act) => { if (act === "back") back(); });
 }
@@ -986,7 +992,7 @@ function renderFamily() {
   }
   const pend = S.store.pendingCount(), mgr = members().find(m => m.role === "admin" && m.active), iManage = !!mgr && mgr.id === c.family_member_id;
   $("view").innerHTML = `<div class="card"><div class="row"><b>Connected as ${esc(c.my_name)}</b><span class="badge ${S.error ? "red" : "green"}">${S.error ? "problem" : "ok"}</span></div>
-      <div class="sum2"><div><small>Last synced</small><b>${c.family_last_sync ? esc(new Date(c.family_last_sync).toLocaleString("en-IN", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"})) : "never"}</b></div>
+      <div class="sum2"><div><small>Last synced</small><b>${c.family_last_sync ? esc(dayTime(c.family_last_sync)) : "never"}</b></div>
         <div><small>Waiting to upload</small><b>${pend}</b></div></div>
       ${S.error ? `<p class="err">${esc(S.error)}</p>` : ""}
       <div class="acts" style="margin-top:0"><button class="btn primary grow" id="fs">Sync now</button><button class="btn grow" id="fa">Recent activity</button></div></div>
@@ -1119,6 +1125,7 @@ function renderMore() {
   $("rs").onclick = restoreFlow;
 }
 async function shareFile(name, text, type) {
+  name = datesIn(name.replace(/_/g, " ")).replace(/ /g, "_");
   const file = new File([text], name, {type});
   if (navigator.canShare && navigator.canShare({files: [file]})) { try { await navigator.share({files: [file], title: name}); return; } catch (e) { if (e.name === "AbortError") return; } }
   const a = Object.assign(document.createElement("a"), {href: URL.createObjectURL(file), download: name});
@@ -1128,7 +1135,7 @@ function shareCsv(name, headers, rows) {
   const q = v => { let s = String(v ?? "");
     if (typeof v === "string" && (/^[=+@\t\r]/.test(s) || (s[0] === "-" && !/^-\d+(\.\d+)?$/.test(s)))) s = "'" + s;  // text that Excel/Sheets would run as a formula (also "-1+…")
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  return shareFile(name, "﻿" + [headers, ...rows].map(r => r.map(q).join(",")).join("\r\n"), "text/csv");
+  return shareFile(name, "﻿" + [headers, ...rows].map(r => r.map(x => q(/^\d{4}-\d\d-\d\d$/.test(x) ? dmy(x) : x)).join(",")).join("\r\n"), "text/csv");
 }
 function restoreFlow() {
   const i = Object.assign(document.createElement("input"), {type: "file", accept: ".json,application/json"});

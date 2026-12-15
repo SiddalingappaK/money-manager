@@ -33,8 +33,12 @@ function d(s, field = "date") {
   const v = String(s ?? "").slice(0, 10), m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
   if (m) { const t = Date.UTC(+m[1], +m[2] - 1, +m[3]); const back = new Date(t);
     if (back.getUTCFullYear() === +m[1] && back.getUTCMonth() === +m[2] - 1 && back.getUTCDate() === +m[3]) return v; }
-  throw new ValidationError(`${field}: use a valid date (YYYY-MM-DD)`);
+  throw new ValidationError(`${field}: use a valid date (DD-MM-YYYY)`);
 }
+/** "2026-12-05" -> "05-12-2026", how dates are shown everywhere (they are stored the first way). */
+const dmy = s => { const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(String(s ?? "")); return m ? `${m[3]}-${m[2]}-${m[1]}` : String(s ?? ""); };
+/** Per year unless it says per month. An edit that doesn't send the unit keeps the old one. */
+const rateUnit = (v, old) => { v = String(v ?? "").trim().toLowerCase(); return !v ? old || "year" : v.includes("mo") ? "month" : "year"; };
 const dayNum = s => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / 864e5;
 const daysBetween = (a, b) => Math.round(dayNum(b) - dayNum(a));
 const minD = (a, b) => (a < b ? a : b);
@@ -56,6 +60,7 @@ const str = v => String(v ?? "").trim();
 // Same shape as Python's datetime.now(timezone.utc).isoformat(timespec="microseconds")
 const nowUtc = () => new Date().toISOString().replace("Z", "000+00:00");
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join("")).replace(/-/g, "").slice(0, 16);
+const whenText = s => { const t = new Date(s || NaN), p = n => String(n).padStart(2, "0"); return isNaN(t) ? "just now" : `${p(t.getDate())}-${p(t.getMonth() + 1)}-${t.getFullYear()} ${p(t.getHours())}:${p(t.getMinutes())}`; };
 const todayIso = () => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; };
 
 // ------------------------------------------------------------------ investments
@@ -495,7 +500,7 @@ class Store {
     const id = data.id || newId();
     const loan = {
       borrower: str(data.borrower), middleman: str(data.middleman), principal: num(data.principal, "Amount lent", 1, 1e11),
-      rate: num(data.rate, "Interest rate", 0, 100), rate_unit: data.rate_unit === "year" ? "year" : "month",
+      rate: num(data.rate, "Interest rate", 0, 100), rate_unit: rateUnit(data.rate_unit, (this.data.loans[data.id] || {}).rate_unit),
       start_date: d(data.start_date, "Date lent"), due_date: data.due_date ? d(data.due_date, "Due date") : null,
       tags: tags(data.tags), notes: str(data.notes),
     };
@@ -527,7 +532,7 @@ class Store {
     const {summary} = loanLedger(Object.assign({}, loan, {status: "open"}), this.paymentsFor(id), cd);
     if (!summary.settled && !force) {
       const f = x => x.toLocaleString("en-IN", {minimumFractionDigits: 2, maximumFractionDigits: 2});
-      throw new ValidationError(`Still owed on ${cd}: principal ₹${f(summary.outstanding)} + interest ₹${f(Math.max(summary.interest_due, 0))}. ` +
+      throw new ValidationError(`Still owed on ${dmy(cd)}: principal ₹${f(summary.outstanding)} + interest ₹${f(Math.max(summary.interest_due, 0))}. ` +
         "Record the final repayment first, or close anyway as settled/waived.");
     }
     this._localEdit("loans", id, {status: "closed", closed_date: cd, close_note: note});
@@ -661,10 +666,10 @@ function makeClient(url, token, fetchImpl, label = "family sheet") {
 function labelOf(table, data) {
   if (table === "investments") return `${data.name || data.kind}${data.institution ? ` (${data.institution})` : ""}`;
   if (table === "loans") return `Loan to ${data.borrower}`;
-  if (table === "takings") return `₹${data.amount} taken on ${data.date}`;
-  if (table === "paybacks") return `₹${data.amount} paid back on ${data.date}`;
+  if (table === "takings") return `₹${data.amount} taken on ${dmy(data.date)}`;
+  if (table === "paybacks") return `₹${data.amount} paid back on ${dmy(data.date)}`;
   if (table === "links") return `₹${data.amount} linked to lending`;
-  return `${data.kind} ₹${data.amount} on ${data.date}`;
+  return `${data.kind} ₹${data.amount} on ${dmy(data.date)}`;
 }
 async function sync(store, call, batch = 150) {
   const report = {pushed: 0, pulled: 0, removed: 0, conflicts: [], errors: []};
@@ -680,7 +685,7 @@ async function sync(store, call, batch = 150) {
       else if (r.status === "conflict") {
         const rec = r.record; store.applyRemote(c.table, rec, true);
         report.conflicts.push(`${labelOf(c.table, c.data)}: not saved, because ${rec.updated_by || "someone"} changed it first ` +
-          `(${String(rec.updated_at || "").slice(0, 16).replace("T", " ")} UTC). Their version is shown now; redo your change if needed.`);
+          `(${whenText(rec.updated_at)}). Their version is shown now; redo your change if needed.`);
       } else report.errors.push(`${labelOf(c.table, c.data)}: ${r.error}`);
     }
     await store.save();
