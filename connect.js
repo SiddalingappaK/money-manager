@@ -56,6 +56,8 @@ const CSS = `
 .mc-pick .mc-opt:has(input:checked){background:color-mix(in oklab,var(--accent) 12%,transparent)}.mc-pick .mc-opt:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
 .mc-pick input{flex:none;width:19px;height:19px;margin:0;accent-color:var(--accent)}.mc-pick .nm{flex:1;min-width:0;overflow-wrap:anywhere}.mc-pick .ct{flex:none;font-size:12.5px;color:var(--ink-2);font-weight:500}
 .mc-none{padding:14px 12px;font-size:13.5px;color:var(--ink-2)}
+.mc-mode{align-items:flex-start!important;gap:12px!important;padding:12px 14px!important;text-align:left}.mc-mode input[type=radio]{flex:none;width:20px!important;height:20px!important;margin:1px 0 0!important;padding:0;accent-color:var(--accent);box-shadow:none!important}
+.mc-mode span{flex:1;min-width:0;font-size:14px;font-weight:500;line-height:1.45;color:var(--ink)}.mc-mode small{display:block;font-size:12.5px;font-weight:500;color:var(--ink-2);margin-top:2px}.mc-mode:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}.mc-mode input:focus-visible{outline:none!important}@media(max-height:480px) and (min-width:600px){.mc-mode{grid-column:auto!important}}
 .mc-page details>summary{cursor:pointer;font-weight:600;font-size:13.5px;margin-top:12px;color:var(--ink-2)}
 @media(max-width:480px){.mc-scroll table{font-size:12px}.mc-scroll th,.mc-scroll td{padding:7px 2px}.mc-scroll th{font-size:11.5px}}
 @media(min-width:760px){.mc-eq{grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}.mc-eq div{display:block}.mc-eq b{display:block;font-size:17px;margin-top:2px}}
@@ -486,6 +488,15 @@ function whoPicker(el, loans, set, changed) {
   return () => el.querySelectorAll("[data-who]").forEach(x => { x.checked = set.has(all[+x.dataset.who].key); });  // redraw the ticks
 }
 const isWho = (l, set) => !set.size || set.has(whoKey(l));
-return {borrowers, pruneWho, whoText, whoPicker, isWho, invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, earnings, coming, st}};
+// ------------------------------------------------------------------ restore a backup: Merge or Replace
+const restoreChoice = () => `<div class="${ui.grid}" role="radiogroup" aria-label="How to load it">
+    <label class="check full mc-mode"><input type="radio" name="mode" value="merge" checked><span><b>Merge</b><small>Adds what is in the file and updates entries that already exist. Nothing is deleted.</small></span></label>
+    <label class="check full mc-mode"><input type="radio" name="mode" value="replace"><span><b>Replace</b><small>Deletes all investments and lending first, then loads the file.</small></span></label></div>`;
+/** The question before Replace: exactly what goes and what comes. */
+function replaceWarning(data, invs, loans) {
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`, has = k => Array.isArray(data && data[k]) ? data[k].length : 0;
+  return `Replace deletes everything on Investments and Lending first:\n• ${n(invs, "investment", "investments")}\n• ${n(loans, "loan", "loans")} with all payments\n\nThe file contains ${n(has("investments"), "investment", "investments")} and ${n(has("loans"), "loan", "loans")}.${loans && !has("loans") ? "\nIt has NO loans, so your lending would be gone." : invs && !has("investments") ? "\nIt has NO investments, so yours would be gone." : ""}\n\nDelete and replace?`;
+}
+return {restoreChoice, replaceWarning, borrowers, pruneWho, whoText, whoPicker, isWho, invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, earnings, coming, st}};
 };
 })(typeof window !== "undefined" ? window : globalThis);

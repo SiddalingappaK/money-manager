@@ -16,7 +16,7 @@ const datesIn = s => String(s ?? "").replace(/\b(\d{4})-(\d\d)-(\d\d)\b/g, "$3-$
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.8.0";
+const APP_VERSION = "1.8.1";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -1151,14 +1151,20 @@ function shareCsv(name, headers, rows) {
   return shareFile(name, "﻿" + [headers, ...rows].map(r => r.map(x => q(/^\d{4}-\d\d-\d\d$/.test(x) ? dmy(x) : x)).join(",")).join("\r\n"), "text/csv");
 }
 function restoreFlow() {
-  const i = Object.assign(document.createElement("input"), {type: "file", accept: ".json,application/json"});
-  i.onchange = () => { const f = i.files[0]; if (!f) return; const rd = new FileReader();
-    rd.onload = async () => { try {
-      const data = JSON.parse(rd.result), mode = confirm("Replace everything on this phone with the backup?\n\nOK = Replace · Cancel = Merge (add / update)") ? "replace" : "merge";
-      const n = await commit(() => S.store.restore(data, mode)); toast(`Restored ${n.investments} investments, ${n.loans} loans, ${n.loan_payments} payments`);
-    } catch (e) { alert(e.message || "That file is not a valid backup"); } };
-    rd.readAsText(f); };
-  i.click();
+  openSheet(`<h2>Restore from backup</h2><p class="hint">Loads a file made with the <b>Backup</b> button here or on the laptop: investments, money taken from them, loans and all payments.</p>
+    ${MC.restoreChoice()}<div class="err" role="alert"></div><div class="acts"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn primary grow">Choose file…</button></div>`,
+    async fd => {  // not waiting for the file: closing the file picker without choosing must leave the buttons usable
+      const i = Object.assign(document.createElement("input"), {type: "file", accept: ".json,application/json"}), err = $("sheetForm").querySelector(".err");
+      i.onchange = async () => { const f = i.files[0]; if (!f) return; err.textContent = "";
+        try { await loadBackup(await f.text(), fd.mode); } catch (e) { err.textContent = e.message || "That file is not a valid backup"; } };
+      i.click();
+    });
+}
+async function loadBackup(text, mode) {
+  let data; try { data = JSON.parse(text); } catch (e) { throw new Error("That file is not a backup made by this app."); }
+  if (mode === "replace" && !confirm(MC.replaceWarning(data, S.store.listInvestments().length, S.store.listLoans().length))) return;
+  const n = await commit(() => S.store.restore(data, mode)); closeSheet();
+  toast(`Restored ${n.investments} investments, ${n.loans} loans, ${n.loan_payments} payments`);
 }
 
 // ---- app lock: PIN (hashed) + optional fingerprint / Face ID (device check only)
