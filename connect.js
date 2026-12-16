@@ -488,6 +488,19 @@ function whoPicker(el, loans, set, changed) {
   return () => el.querySelectorAll("[data-who]").forEach(x => { x.checked = set.has(all[+x.dataset.who].key); });  // redraw the ticks
 }
 const isWho = (l, set) => !set.size || set.has(whoKey(l));
+// ------------------------------------------------------------------ lending: simple or compound interest
+const LOAN_TYPES = [["simple", "Simple"], ["yearly", "Compound, yearly"], ["half-yearly", "Compound, half-yearly"], ["quarterly", "Compound, quarterly"], ["monthly", "Compound, monthly"]];
+const EVERY = {yearly: "year", "half-yearly": "6 months", quarterly: "3 months", monthly: "month"};
+const loanWord = l => METHOD_WORD[l.interest_method] || METHOD_WORD.simple;
+/** Under the loan form: what the choice means for this amount. `rate` is per year; `was` is the type of a loan being edited. */
+function loanTypeHint(p, rate, type, was) {
+  const n = PER_YEAR[type] || 0, after = y => inr(p * (n ? Math.pow(1 + rate / 100 / n, n * y) : 1 + rate / 100 * y));
+  const moved = was !== undefined && was !== type ? `<br><b>This works the loan out again from the date lent.</b>` : "";
+  if (!n) return moved;
+  return `<br>Interest not paid is added every ${EVERY[type]} and then earns interest too.${p && rate ? ` If nothing is paid: <b>${after(1)}</b> after 1 year, <b>${after(2)}</b> after 2 years.` : ""}${moved}`;
+}
+/** In the loan window, for a loan that compounds. */
+const loanTypeNote = l => EVERY[l.interest_method] ? ` Interest not paid is added every ${EVERY[l.interest_method]}, counted from the date lent, and then earns interest too.` : "";
 // ------------------------------------------------------------------ restore a backup: Merge or Replace
 const restoreChoice = () => `<div class="${ui.grid}" role="radiogroup" aria-label="How to load it">
     <label class="check full mc-mode"><input type="radio" name="mode" value="merge" checked><span><b>Merge</b><small>Adds what is in the file and updates entries that already exist. Nothing is deleted.</small></span></label>
@@ -497,6 +510,6 @@ function replaceWarning(data, invs, loans) {
   const n = (k, one, many) => `${k} ${k === 1 ? one : many}`, has = k => Array.isArray(data && data[k]) ? data[k].length : 0;
   return `Replace deletes everything on Investments and Lending first:\n• ${n(invs, "investment", "investments")}\n• ${n(loans, "loan", "loans")} with all payments\n\nThe file contains ${n(has("investments"), "investment", "investments")} and ${n(has("loans"), "loan", "loans")}.${loans && !has("loans") ? "\nIt has NO loans, so your lending would be gone." : invs && !has("investments") ? "\nIt has NO investments, so yours would be gone." : ""}\n\nDelete and replace?`;
 }
-return {restoreChoice, replaceWarning, borrowers, pruneWho, whoText, whoPicker, isWho, invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, earnings, coming, st}};
+return {loanTypes: LOAN_TYPES, loanWord, loanTypeHint, loanTypeNote, restoreChoice, replaceWarning, borrowers, pruneWho, whoText, whoPicker, isWho, invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, earnings, coming, st}};
 };
 })(typeof window !== "undefined" ? window : globalThis);

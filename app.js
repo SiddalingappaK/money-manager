@@ -16,7 +16,7 @@ const datesIn = s => String(s ?? "").replace(/\b(\d{4})-(\d\d)-(\d\d)\b/g, "$3-$
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.8.1";
+const APP_VERSION = "1.9.0";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -710,7 +710,7 @@ function loanCard(l) {
   return `<button class="item" data-id="${esc(l.id)}"><i class="av" style="--a:${avColor(l.borrower)}">${esc(initials(l.borrower))}</i><div class="ib">
     <div class="row"><span class="t">${esc(l.borrower)}${lock(l)}</span><span class="big">${inr(l.total_due)}</span></div>
     <div class="row sub"><span>${l.middleman ? `via ${esc(l.middleman)}` : "direct"} · ${esc(moneyOf(l))}${waiting(l)}</span><span>to collect</span></div>
-    <div class="mini"><span>Lent <b>${inr(l.lent)}</b></span><span>${pct(l.rate)}/${l.rate_unit === "month" ? "mo" : "yr"}</span>
+    <div class="mini"><span>Lent <b>${inr(l.lent)}</b></span><span>${pct(l.rate)}/${l.rate_unit === "month" ? "mo" : "yr"}${l.interest_method !== "simple" ? " compound" : ""}</span>
       <span>Interest due <b ${l.interest_due > 0.5 ? `class="due"` : `style="color:var(--good)"`}>${l.interest_due < -0.5 ? "−" + inr(-l.interest_due) + " adv." : inr(l.interest_due)}</b></span>
       ${l.status === "closed" ? `<span class="badge grey">Closed ${d8(l.closed_date)}</span>` : `<span class="badge ${od ? "red" : l.last_payment ? "green" : "grey"}">${last}</span>`}</div>
     ${tagsOf(l.tags).length ? `<div style="margin-top:6px">${tagsOf(l.tags).map(t => `<span class="tag sm">${esc(t)}</span>`).join("")}</div>` : ""}</div></button>`;
@@ -757,6 +757,7 @@ function loanSheet(l = null, prefill = {}, after = null) {
     ${field("Given to (borrower)", inp("borrower", v.borrower, 'required list="dlB" autocomplete="off"'), "full")}
     ${field("Amount lent (₹)", inp("principal", v.principal, 'required inputmode="decimal"'))}${field("Date lent", inp("start_date", v.start_date, 'type="date" required'))}
     ${field("Interest rate (%)", inp("rate", v.rate, 'required inputmode="decimal" placeholder="e.g. 24"'))}${field("Per (₹ per ₹100)", sel("rate_unit", [["year", "year"], ["month", "month"]], v.rate_unit))}
+    ${field("Interest type", sel("interest_type", MC.loanTypes, v.interest_type || "simple"), "full")}
     ${field("Middleman", inp("middleman", v.middleman, 'list="dlM" placeholder="empty if direct"'))}${field("Expected back (optional)", inp("due_date", v.due_date, 'type="date"'))}
     ${ownerFields(v, rows)}
     ${field("Tags (comma separated)", inp("tags", v.tags, 'placeholder="village, business"'), "full")}
@@ -769,7 +770,7 @@ function loanSheet(l = null, prefill = {}, after = null) {
       after ? await after(id) : l ? loanDetail(id) : closeSheet();
     },
     f => { const upd = () => { const p = +String(f.elements.principal.value).replace(/,/g, "") || 0, r = +f.elements.rate.value || 0, m = f.elements.rate_unit.value === "month";
-      $("lp").innerHTML = p && r ? `Interest <b>${inr(p * r / 100 * (m ? 1 : 1 / 12), 2)} a month</b> · ${inr(p * r / 100 * (m ? 12 : 1))} a year (${pct((r * (m ? 12 : 1)).toFixed(2))} yearly)` : ""; };
+      $("lp").innerHTML = p && r ? `Interest <b>${inr(p * r / 100 * (m ? 1 : 1 / 12), 2)} a month</b> · ${inr(p * r / 100 * (m ? 12 : 1))} a year (${pct((r * (m ? 12 : 1)).toFixed(2))} yearly)` + MC.loanTypeHint(p, r * (m ? 12 : 1), f.elements.interest_type.value, l ? l.interest_type || "simple" : undefined) : ""; };
       f.oninput = upd; upd(); });
 }
 function loanDetail(id) {
@@ -781,15 +782,16 @@ function loanDetail(id) {
       <span><b>${inr(p.amount, 2)}</b><button class="x" data-del="${esc(p.id)}" type="button" aria-label="Delete entry">✕</button></span></div>
       <div class="sub">${p.to_interest ? `→ interest ${inr(p.to_interest, 2)} ` : ""}${p.to_principal ? `→ principal ${inr(p.to_principal, 2)} ` : ""}· left: ${inr(p.principal_after)} + interest ${p.interest_due_after < -0.005 ? "−" + inr(-p.interest_due_after, 2) + " adv." : inr(p.interest_due_after, 2)}${p.note ? ` · ${esc(p.note)}` : ""}</div></div>`));
   openSheet(`<h2>${esc(l.borrower)}${lock(l)} ${closed ? `<span class="badge grey">Closed</span>` : `<span class="badge green">Open</span>`}</h2>
-    <div class="hint"><b>${esc(moneyOf(l))}</b> · ${l.middleman ? `via <b>${esc(l.middleman)}</b> · ` : ""}${pct(l.rate)} per ${l.rate_unit} (${pct(l.yearly_rate)} a year) · lent ${d8(l.start_date)}</div>
+    <div class="hint"><b>${esc(moneyOf(l))}</b> · ${l.middleman ? `via <b>${esc(l.middleman)}</b> · ` : ""}${pct(l.rate)} per ${l.rate_unit} (${pct(l.yearly_rate)} a year), ${MC.loanWord(l)} · lent ${d8(l.start_date)}</div>
     ${metaLine(l)}
     <div class="sum2">
       <div><small>Total to collect</small><b>${inr(l.total_due, 2)}</b></div><div><small>Interest due now</small><b class="due">${l.interest_due < 0 ? "−" + inr(-l.interest_due, 2) + " adv." : inr(l.interest_due, 2)}</b></div>
       <div><small>Principal outstanding</small><b>${inr(l.outstanding, 2)}</b></div><div><small>Interest received</small><b style="color:var(--good)">${inr(l.interest_paid, 2)}</b></div>
-      <div><small>Total lent</small><b>${inr(l.lent, 2)}</b></div><div><small>Interest / month now</small><b>${inr(l.monthly_interest, 2)}</b></div></div>
+      <div><small>Total lent</small><b>${inr(l.lent, 2)}</b></div><div><small>Interest / month now</small><b>${inr(l.monthly_interest, 2)}</b></div>
+      ${l.carried ? `<div><small>Unpaid interest added</small><b>${inr(l.carried, 2)}</b></div>` : ""}</div>
     ${closed ? "" : `<div class="acts" style="margin-top:0"><button value="interest" class="btn primary grow" formnovalidate>+ Interest received</button><button value="repayment" class="btn grow" formnovalidate>Money returned</button></div>`}
     <h3 style="font-size:15px;margin:16px 0 4px">Entries</h3><div class="ledger">${ledger.join("")}</div>
-    <p class="hint">Money returned pays interest due first; anything more reduces the principal.</p>
+    <p class="hint">Money returned pays interest due first; anything more reduces the principal.${MC.loanTypeNote(l)}</p>
     ${MC.loanPart(det)}
     <div class="err"></div>
     <div class="acts">${closed ? `<button value="reopen" class="btn" formnovalidate>Reopen</button>` : `<button value="topup" class="btn" formnovalidate>Lend more</button><button value="close" class="btn" formnovalidate>Close loan</button>`}
@@ -963,7 +965,7 @@ function invSheet(i = null, prefill = {}) {
 }
 
 // ================================================================== HISTORY
-const FIELD_NAME = {fd_number: "FD number", auto_renew: "at maturity", renewals: "renewal corrections", take_rate: "rate for money taken", take_compounding: "interest on money taken", mode: "paid back", principal: "amount", rate_unit: "rate per", start_date: "start", maturity_date: "maturity", due_date: "due date", closed_date: "closed on",
+const FIELD_NAME = {fd_number: "FD number", auto_renew: "at maturity", renewals: "renewal corrections", take_rate: "rate for money taken", take_compounding: "interest on money taken", mode: "paid back", principal: "amount", rate_unit: "rate per", interest_type: "interest type", start_date: "start", maturity_date: "maturity", due_date: "due date", closed_date: "closed on",
   closed_amount: "amount received", close_note: "closing note", only_me: "only me"};
 function fmtChanges(ch) {
   const empty = x => x === null || x === undefined || x === "" || x === 0 || x === "0" || x === false;
@@ -1100,7 +1102,7 @@ function renderMore() {
         : `<button class="btn primary" id="lkOn">Set a PIN</button>`}</div></div>
     <div class="card"><b>Export &amp; backup</b><p class="hint">CSV files open in Excel or Sheets. A backup holds all Investments &amp; Lending (same file as the laptop's Backup button).</p>
       <div class="acts" style="margin-top:0"><button class="btn" id="exL">Loans CSV</button><button class="btn" id="exI">Investments CSV</button><button class="btn" id="bk">Backup</button><button class="btn" id="rs">Restore…</button></div></div>
-    <div class="card"><b>About</b><p class="hint">Money Manager ${APP_VERSION} · data stays on this phone${familyOn() ? " and in your family Google Sheet" : ""}. Interest: FDs compound as chosen; lending is simple interest per day (2%/month = 24%/year).</p></div>`;
+    <div class="card"><b>About</b><p class="hint">Money Manager ${APP_VERSION} · data stays on this phone${familyOn() ? " and in your family Google Sheet" : ""}. Interest: FDs compound as chosen; lending is simple interest per day (2%/month = 24%/year) unless you choose compound for a loan.</p></div>`;
   $("goFam").onclick = () => go("family");
   $("thSeg").onclick = e => { const b = e.target.closest("button"); if (!b || !window.MMTheme) return;
     MMTheme.set(b.dataset.v); $("thSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); };
@@ -1129,8 +1131,8 @@ function renderMore() {
   if ($("lkOff")) $("lkOff").onclick = async () => { if (!confirm("Turn off the app lock?")) return; delete c.lock; await S.store.save(); render(); };
   if ($("lkBio")) $("lkBio").onclick = addBiometric;
   $("exL").onclick = () => { const r = filteredLoans(S.store.listLoans(asof()));
-    shareCsv(`lending_${asof()}.csv`, ["Borrower", "Middleman", "Whose money", "Lent on", "Amount lent", "Rate", "Per", "Outstanding", "Interest due", "Total due", "Interest received", "Last payment", "Status", "Tags", "Notes", "Linked to FDs", "Bank's interest", "Profit"],
-      r.map(l => [l.borrower, l.middleman, ownerOf(l), l.start_date, l.lent, l.rate, l.rate_unit, l.outstanding, l.interest_due, l.total_due, l.interest_paid, l.last_payment || "", l.status, l.tags, l.notes, l.linked, l.bank_interest, l.profit])); };
+    shareCsv(`lending_${asof()}.csv`, ["Borrower", "Middleman", "Whose money", "Lent on", "Amount lent", "Rate", "Per", "Outstanding", "Interest due", "Total due", "Interest received", "Last payment", "Status", "Tags", "Notes", "Linked to FDs", "Bank's interest", "Profit", "Interest type"],
+      r.map(l => [l.borrower, l.middleman, ownerOf(l), l.start_date, l.lent, l.rate, l.rate_unit, l.outstanding, l.interest_due, l.total_due, l.interest_paid, l.last_payment || "", l.status, l.tags, l.notes, l.linked, l.bank_interest, l.profit, l.interest_method])); };
   $("exI").onclick = () => { const r = filteredInv(S.store.listInvestments(asof()));
     shareCsv(`investments_${asof()}.csv`, ["Type", "Name", "Bank", "Holder", "Whose money", "Amount", "Rate %", "Compounding", "Start", "Maturity", "Value today", "Interest so far", "At maturity", "Status", "Tags", "FD number", "Renewed", "Owed to bank"],
       r.map(i => [i.kind, i.name, i.institution, i.holder, ownerOf(i), i.principal, i.rate_now, i.compounding, i.start_date, i.matures_on || "", i.value_today, i.interest_earned, i.maturity_value ?? "", invState(i), i.tags, i.fd_number_now, i.renewed, i.owed])); };

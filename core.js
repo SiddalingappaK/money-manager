@@ -13,16 +13,17 @@ const INV_FIELDS = ["kind", "name", "institution", "holder", "principal", "rate"
   "maturity_date", "tags", "notes", "status", "closed_date", "closed_amount", "owner", "private",
   "fd_number", "auto_renew", "renew_count", "renewals", "take_rate", "take_compounding"];
 // Left out of an upload while never set on this device, so a copy that doesn't have them yet can't blank them.
-const OPTIONAL_FIELDS = ["fd_number", "auto_renew", "renew_count", "renewals", "take_rate", "take_compounding"];
+const OPTIONAL_FIELDS = ["fd_number", "auto_renew", "renew_count", "renewals", "take_rate", "take_compounding", "interest_type"];
+const PERIOD_MONTHS = {yearly: 12, "half-yearly": 6, quarterly: 3, monthly: 1};  // loans that compound
 const LOAN_FIELDS = ["borrower", "middleman", "principal", "rate", "rate_unit", "start_date", "due_date", "tags", "notes",
-  "status", "closed_date", "close_note", "owner", "private"];
+  "status", "closed_date", "close_note", "owner", "private", "interest_type"];
 const PAY_FIELDS = ["loan_id", "date", "amount", "kind", "note", "entered_at"];
 const TAKE_FIELDS = ["inv_id", "date", "amount", "rate", "compounding", "due_date", "note", "tags", "entered_at"];
 const BACK_FIELDS = ["taking_id", "inv_id", "date", "amount", "mode", "note", "entered_at"];
 const LINK_FIELDS = ["taking_id", "inv_id", "loan_id", "amount", "entered_at"];
 const TAKE_RATE = 14;  // what banks usually charge for money taken against a deposit; can be changed per FD and each time
 const TABLES = {investments: INV_FIELDS, loans: LOAN_FIELDS, payments: PAY_FIELDS, takings: TAKE_FIELDS, paybacks: BACK_FIELDS, links: LINK_FIELDS};
-const SYNC_SCHEMA = 2;  // 2: money taken from FDs, paid back and linked to loans. A lower number downloads everything once more.
+const SYNC_SCHEMA = 3;  // 3: loans that compound. 2: money taken from FDs, paid back and linked to loans. A lower number downloads everything once more.
 
 class ValidationError extends Error {}
 class FamilyError extends Error { constructor(msg, code = "error") { super(msg); this.code = code; } }
@@ -191,20 +192,28 @@ function investmentMonths(inv, asof) {
 // ------------------------------------------------------------------ lending
 const dailyRate = (rate, unit) => (rate / 100) * (unit === "month" ? 12 : 1) / 365;
 
-function loanLedger(loan, payments, asof) {
+const periodOf = t => Object.prototype.hasOwnProperty.call(PERIOD_MONTHS, t || "") ? PERIOD_MONTHS[t] : 0;
+/** What to store: null for simple, else how often unpaid interest is added. Anything unknown is simple. */
+const interestType = (v, old) => { v = String(v ?? "").trim().toLowerCase(); return periodOf(v) ? v : old ? "simple" : null; };
+/** Same rules as loan_ledger in finance_core.py. `parts` receives [from, to, amount that earned interest] of a compounding loan. */
+function loanLedger(loan, payments, asof, parts = null) {
   const start = d(loan.start_date);
   let end = asof;
   if (loan.status === "closed" && loan.closed_date) end = minD(end, d(loan.closed_date));
   const dr = dailyRate(+loan.rate, loan.rate_unit);
   let principal = +loan.principal, lent = principal, due = 0, accrued = 0, paidInt = 0, paidPrin = 0, extra = 0;
-  let cursor = start, lastPayment = null;
-  const rows = [];
+  let cursor = start, lastPayment = null, period = 1, carried = 0;  // carried: unpaid interest that earns interest
+  const rows = [], step = periodOf(loan.interest_type);
+  const earn = until => { if (until <= cursor) return; const acc = (principal + carried) * dr * daysBetween(cursor, until); due += acc; accrued += acc;
+    if (parts) parts.push([cursor, until, principal + carried]); cursor = until; };
+  // A payment made on the anniversary itself still counts before the unpaid rest is added.
+  const run = to => { while (step && addMonths(start, step * period) < to) { earn(addMonths(start, step * period)); carried = Math.max(due, 0); period++; } earn(to); };
   const sorted = [...payments].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 :
     (a.entered_at || "") < (b.entered_at || "") ? -1 : (a.entered_at || "") > (b.entered_at || "") ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const p of sorted) {
     const pd = d(p.date);
     if (pd > end) continue;
-    if (pd > cursor) { const acc = principal * dr * daysBetween(cursor, pd); due += acc; accrued += acc; cursor = pd; }
+    run(pd);
     const amt = +p.amount;
     let toInt = 0, toPrin = 0;
     if (p.kind === "interest") { toInt = amt; due -= amt; paidInt += amt; }
@@ -213,17 +222,18 @@ function loanLedger(loan, payments, asof) {
       if (toPrin > principal) { extra += toPrin - principal; toPrin = principal; }
       principal -= toPrin; paidPrin += toPrin;
     } else if (p.kind === "topup") { principal += amt; lent += amt; }
-    if (p.kind === "interest" || p.kind === "repayment") lastPayment = pd;
+    if (p.kind === "interest" || p.kind === "repayment") { lastPayment = pd; carried = Math.min(carried, Math.max(due, 0)); }  // the newest interest is paid first
     rows.push(Object.assign({}, p, {to_interest: r2(toInt), to_principal: r2(toPrin), principal_after: r2(principal), interest_due_after: r2(due)}));
   }
-  if (end > cursor) { const acc = principal * dr * daysBetween(cursor, end); due += acc; accrued += acc; }
+  run(end);
   const summary = {
     lent: r2(lent), outstanding: r2(principal), interest_accrued: r2(accrued), interest_paid: r2(paidInt),
     principal_repaid: r2(paidPrin), interest_due: r2(due), total_due: r2(principal + Math.max(due, 0)),
     advance_interest: due < 0 ? r2(-due) : 0, overpaid: r2(extra), received: r2(paidInt + paidPrin + extra),
-    monthly_interest: r2(principal * dr * 365 / 12), last_payment: lastPayment,
+    monthly_interest: r2((principal + carried) * dr * 365 / 12), last_payment: lastPayment,
     days_since_payment: daysBetween(lastPayment || start, asof), settled: principal < 0.5 && due < 0.5,
     yearly_rate: r2(+loan.rate * (loan.rate_unit === "month" ? 12 : 1)),
+    interest_method: step ? loan.interest_type : "simple", carried: r2(carried),
   };
   return {summary, rows};
 }
@@ -232,6 +242,11 @@ function loanLedger(loan, payments, asof) {
 function loanMonths(loan, payments, asof) {
   const end = loan.status === "closed" && loan.closed_date ? minD(asof, d(loan.closed_date)) : asof, dr = dailyRate(+loan.rate, loan.rate_unit), months = {};
   let cursor = d(loan.start_date), principal = +loan.principal;
+  if (periodOf(loan.interest_type)) {
+    const parts = []; loanLedger(loan, payments, asof, parts);
+    for (const [from, to, base] of parts) { let a = from; for (const b of monthsBetween(from, to)) { put(months, a, base * dr * daysBetween(a, b)); a = b; } }
+    return tidy(months);
+  }
   for (const [day, after] of [...loanLedger(loan, payments, asof).rows.map(r => [d(r.date), r.principal_after]), [end, 0]]) {
     for (const b of monthsBetween(cursor, day)) { put(months, cursor, principal * dr * daysBetween(cursor, b)); cursor = b; }
     principal = after;
@@ -504,6 +519,7 @@ class Store {
       start_date: d(data.start_date, "Date lent"), due_date: data.due_date ? d(data.due_date, "Due date") : null,
       tags: tags(data.tags), notes: str(data.notes),
     };
+    if ("interest_type" in data) loan.interest_type = interestType(data.interest_type, (this.data.loans[data.id] || {}).interest_type);
     if (!loan.borrower) throw new ValidationError("Enter who the money was given to");
     if (!this.data.loans[id]) Object.assign(loan, {status: "open", closed_date: null, close_note: ""});
     this._ownerPrivate("loans", data.id, data, loan);
@@ -570,7 +586,7 @@ class Store {
       this.rows(table).filter(r => r.dirty).sort((a, b) => (a.updated_at < b.updated_at ? -1 : 1)).forEach(r => {
         const data = {}; fields.forEach(f => {
           const v = r[f] === undefined ? null : r[f];
-          if (v !== null || table !== "investments" || !OPTIONAL_FIELDS.includes(f)) data[f] = v; });
+          if (v !== null || !OPTIONAL_FIELDS.includes(f)) data[f] = v; });
         out.push({table, id: r.id, base_version: r.version || 0, local_rev: r.local_rev || 0, deleted: r.deleted ? 1 : 0, private: r.private || 0, data});
       });
     }
