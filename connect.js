@@ -130,7 +130,7 @@ async function invDetail(id) {
     about(i, () => invDetail(id)));
 }
 const takeRow = t => `<div ${tap(`data-take="${esc(t.id)}"`)}><div class="m"><b>${inr(t.amount)}</b> on ${d8(t.date)} ${t.settled ? `<span class="badge grey">Paid back</span>` : ""}
-    <div class="mc-sub">${pct(t.rate)} a year${t.linked ? ` · ${inr(t.linked)} lent out` : ""}${t.note ? ` · ${esc(t.note)}` : ""}</div></div>
+    <div class="mc-sub">${pct(t.rate)} a year, ${METHOD_WORD[t.compounding] || "compounded yearly"}${t.linked ? ` · ${inr(t.linked)} lent out` : ""}${t.note ? ` · ${esc(t.note)}` : ""}</div></div>
     <div class="n">${t.settled ? `<b>${inr(t.paid)}</b><div class="mc-sub">paid in all</div>` : `<b>${inr(t.total_due)}</b><div class="mc-sub">to pay back</div>`}</div></div>`;
 
 function renewForm(i, r) {
@@ -151,8 +151,31 @@ function renewForm(i, r) {
 
 // ------------------------------------------------------------------ taking money
 /** Rough interest for a hint while typing (the real figure counts exact days). */
-const roughly = (p, rate, method, days) => { const n = PER_YEAR[method] ?? 1, t = days / 365;
-  return n ? p * (Math.pow(1 + rate / 100 / n, n * t) - 1) : p * rate / 100 * t; };
+const roughly = (p, rate, method, days) => { const n = PER_YEAR[method] ?? 1, r = rate / 100, t = days / 365, whole = n ? Math.floor(n * t + .01) : 0;
+  return p * ((n ? Math.pow(1 + r / n, whole) : 1) * (1 + r * Math.max(0, t - (n ? whole / n : 0))) - 1); };
+/** On the investment form: the bank's rate and compounding for money taken. They show what the money already taken has
+ *  now; changing them works that out again too. Different values stay as they are until one is chosen for all. */
+function takeNow(i) {
+  const r = (i && i.taken_rates) || [], c = (i && i.taken_types) || [];
+  return {rate: r.length > 1 ? "" : r.length ? r[0] : (i && (i.take_rate ?? i.take_rate_now)) ?? 14, type: c.length > 1 ? "" : c.length ? c[0] : (i && i.take_compounding) || "yearly", rates: r, types: c, n: (i && i.taken_count) || 0};
+}
+function takeFields(i) {
+  const now = takeNow(i);
+  return `${field(now.n ? "Bank's interest on money taken (%)" : "If I take money: bank's interest (%)", inp("take_rate", now.rate, `inputmode="decimal"${now.rates.length > 1 ? ` placeholder="now ${esc(now.rates.join(" and "))}"` : ""}`))}
+      ${field(now.n ? "Compounding of money taken" : "Its compounding", sel("take_compounding", now.types.length > 1 ? [["", "Keep each"], ...METHODS] : METHODS, now.type))}
+      <div class="full hint" data-takenote aria-live="polite" hidden></div>`;
+}
+/** What to save from those two boxes: only what was filled in, and which of them also apply to money already taken. */
+function takeData(i, fd) {
+  const now = takeNow(i), out = {}, apply = [], rate = clean(fd.take_rate);
+  if (rate !== "") { out.take_rate = rate; if (now.n && +rate !== now.rate) apply.push("rate"); }
+  if (fd.take_compounding) { out.take_compounding = fd.take_compounding; if (now.n && fd.take_compounding !== now.type) apply.push("compounding"); }
+  return Object.assign(out, {take_apply: apply});
+}
+function takeNote(i, f) {
+  const el = f.querySelector("[data-takenote]"), n = takeNow(i).n, on = takeData(i, {take_rate: f.elements.take_rate.value, take_compounding: f.elements.take_compounding.value}).take_apply.length > 0;
+  el.hidden = !on; if (on) el.innerHTML = `<b>Saving also recalculates the ${n === 1 ? "amount" : `${n} amounts`} already taken from this investment</b>, from the day ${n === 1 ? "it was" : "each was"} taken.${n === 1 ? "" : " To change just one, open it and use Edit there."}`;
+}
 function takeForm(i, t = null) {
   const v = Object.assign({date: ui.today(), rate: i.take_rate_now, compounding: i.take_compounding_now}, t || {});
   ui.open(`${title(t ? "Edit money taken" : `Take money from ${esc(i.name)}`)}
@@ -185,8 +208,8 @@ async function takeDetail(id) {
     ${ui.meta(t)}
     ${sums([t.settled ? ["Paid back in all", inr(t.paid, 2)] : [`To pay back ${at(c.asof)}`, inr(t.total_due, 2), "mc-neg"], ["Bank's interest", inr(t.interest_accrued, 2)],
       !t.settled && t.repaid && ["Still out", inr(t.outstanding, 2)],
-      [`Deposit earned on it`, inr(t.fd_earned, 2), "mc-pos"], [t.net_cost >= 0 ? "Real cost to you" : "Gain after the bank", inr(Math.abs(t.net_cost), 2)]])}
-    <p class="hint">Over ${t.days} day${t.days === 1 ? "" : "s"}. Real cost = the bank's interest minus what the same money earned in the deposit.</p>
+      [`Deposit earned on it`, inr(t.fd_earned, 2), "mc-pos"], [t.net_cost >= 0 ? "Real cost to you" : "Gain after the bank", inr(Math.abs(t.net_cost), 2)], t.carried && ["Unpaid interest added", inr(t.carried, 2)]])}
+    <p class="hint">Over ${t.days} day${t.days === 1 ? "" : "s"}. Real cost = the bank's interest minus what the same money earned in the deposit.${EVERY[t.compounding] ? ` Interest not paid is added every ${EVERY[t.compounding]}, counted from the day it was taken, and then costs interest too.` : ""}</p>
     ${t.settled ? "" : `<label class="mc-when"><span>If you pay back on</span><input type="date" data-when value="${esc(c.asof)}" min="${esc(t.date)}"><b data-owed aria-live="polite">${inr(t.total_due, 2)}</b></label>`}
     <div class="mc-h"><span>Lent to</span>${t.linked ? `<span class="r">${inr(t.linked)}</span>` : ""}</div>
     ${links.length ? `<div class="mc-list">${links.map(k => linkRow(k, "loan")).join("")}</div>` : ""}
@@ -510,6 +533,6 @@ function replaceWarning(data, invs, loans) {
   const n = (k, one, many) => `${k} ${k === 1 ? one : many}`, has = k => Array.isArray(data && data[k]) ? data[k].length : 0;
   return `Replace deletes everything on Investments and Lending first:\n• ${n(invs, "investment", "investments")}\n• ${n(loans, "loan", "loans")} with all payments\n\nThe file contains ${n(has("investments"), "investment", "investments")} and ${n(has("loans"), "loan", "loans")}.${loans && !has("loans") ? "\nIt has NO loans, so your lending would be gone." : invs && !has("investments") ? "\nIt has NO investments, so yours would be gone." : ""}\n\nDelete and replace?`;
 }
-return {loanTypes: LOAN_TYPES, loanWord, loanTypeHint, loanTypeNote, restoreChoice, replaceWarning, borrowers, pruneWho, whoText, whoPicker, isWho, invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, earnings, coming, st}};
+return {takeFields, takeData, takeNote, loanTypes: LOAN_TYPES, loanWord, loanTypeHint, loanTypeNote, restoreChoice, replaceWarning, borrowers, pruneWho, whoText, whoPicker, isWho, invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, earnings, coming, st}};
 };
 })(typeof window !== "undefined" ? window : globalThis);

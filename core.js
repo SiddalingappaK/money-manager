@@ -269,17 +269,16 @@ function depositInterest(inv, amount, start, a, b) {
 /** Replay money taken from a deposit. Each payback covers the interest first, then the amount taken. One marked
  *  "all" settles it with the amount the bank really took: whatever is above the amount taken counts as interest. */
 function takingLedger(taking, paybacks, asof, inv = null) {
-  const start = d(taking.date), rate = +taking.rate, comp = taking.compounding || "yearly", simple = perYear(comp, 1) === 0;
-  let principal = +taking.amount, due = 0, accrued = 0, paidInt = 0, paidPrin = 0, fdEarned = 0, extra = 0, cursor = start, done = null;
+  const start = d(taking.date), rate = +taking.rate, comp = taking.compounding || "yearly", step = perYear(comp, 1) === 0 ? 0 : periodOf(comp) || 12;
+  let principal = +taking.amount, due = 0, accrued = 0, paidInt = 0, paidPrin = 0, fdEarned = 0, extra = 0, cursor = start, done = null, period = 1, carried = 0;
   const months = {}, paidMonths = {}, rows = [];
+  const earn = until => { for (const b of monthsBetween(cursor, until)) {
+    const add = (principal + carried) * rate / 100 * daysBetween(cursor, b) / 365; due += add; accrued += add; put(months, cursor, add); cursor = b; } };
   const run = to => {
     if (to <= cursor) return;
     if (inv && principal > 0) fdEarned += depositInterest(inv, principal, start, cursor, to);
-    for (const b of monthsBetween(cursor, to)) {
-      const add = simple ? principal * rate / 100 * daysBetween(cursor, b) / 365
-        : (principal + due) * (growth(rate, start, b, comp) / growth(rate, start, cursor, comp) - 1);
-      due += add; accrued += add; put(months, cursor, add); cursor = b;
-    }
+    while (step && addMonths(start, step * period) < to) { earn(addMonths(start, step * period)); carried = Math.max(due, 0); period++; }
+    earn(to);
   };
   for (const p of [...paybacks].sort(byEntry)) {
     const pd = d(p.date);
@@ -290,10 +289,11 @@ function takingLedger(taking, paybacks, asof, inv = null) {
     if (p.mode === "all") {
       toPrin = Math.min(amt, principal); toInt = amt - toPrin;
       put(months, pd, toInt - due); accrued += toInt - due;  // the bank's own figure replaces the calculated one
-      over = principal = due = 0;
+      over = principal = due = carried = 0;
     } else {
       principal -= toPrin; due -= toInt;
       if (principal + due < 0.5) principal = due = 0;
+      carried = Math.min(carried, Math.max(due, 0));
     }
     extra += over; paidInt += toInt; paidPrin += toPrin; put(paidMonths, pd, toInt);
     done = principal + due === 0 ? pd : null;
@@ -304,12 +304,12 @@ function takingLedger(taking, paybacks, asof, inv = null) {
     outstanding: r2(principal), interest_due: r2(due), total_due: r2(principal + due), interest_accrued: r2(accrued), interest_paid: r2(paidInt),
     repaid: r2(paidPrin), paid: r2(paidInt + paidPrin + extra), overpaid: r2(extra), settled: principal + due === 0, settled_on: done,
     fd_earned: r2(fdEarned), net_cost: r2(accrued - fdEarned), days: Math.max(0, daysBetween(start, done || asof)),
-    by_month: tidy(months), paid_by_month: tidy(paidMonths)}};
+    by_month: tidy(months), paid_by_month: tidy(paidMonths), carried: r2(carried)}};
 }
 /** Investments, loans, money taken and links, each with its figures and what it is connected to. */
 function connect(invs, loans, takings, paybacks, links, asof) {
   const byInv = {}, byLoan = {}, backs = {}, byTake = {}, out = [], joined = [];
-  invs.forEach(i => { byInv[i.id] = Object.assign(i, {owed: 0, taken_open: 0, taken_count: 0}); });
+  invs.forEach(i => { byInv[i.id] = Object.assign(i, {owed: 0, taken_open: 0, taken_count: 0, taken_rates: [], taken_types: []}); });
   loans.forEach(x => { byLoan[x.id] = Object.assign(x, {linked: 0, bank_interest: 0, bank_paid: 0, link_count: 0}); });
   paybacks.forEach(p => (backs[p.taking_id] = backs[p.taking_id] || []).push(p));
   for (const row of takings) {
@@ -319,6 +319,8 @@ function connect(invs, loans, takings, paybacks, links, asof) {
     const t = Object.assign({}, row, summary, {paybacks: rows, inv_name: inv.name, institution: inv.institution, fd_number: inv.fd_number_now,
       owner: inv.owner, private: inv.private, linked: 0});
     inv.owed = r2(inv.owed + t.total_due); inv.taken_count++; if (!t.settled) inv.taken_open++;
+    inv.taken_rates = [...new Set([...inv.taken_rates, +t.rate])].sort((a, b) => a - b);
+    inv.taken_types = [...new Set([...inv.taken_types, t.compounding || "yearly"])].sort();
     out.push(t); byTake[t.id] = t;
   }
   for (const row of links) {
@@ -391,6 +393,13 @@ class Store {
       inv.renew_count = renewalsDone(Object.assign({}, old, inv, {auto_renew: "yes"}));  // the renewals that already happened stay
     this._ownerPrivate("investments", data.id, data, inv);
     this._localEdit("investments", id, inv);
+    // The bank's rate or compounding was changed on the deposit: money already taken from it is worked out again with it.
+    const apply = Array.isArray(data.take_apply) ? data.take_apply : [], now = {};
+    if (apply.includes("rate") && "take_rate" in inv) now.rate = inv.take_rate;
+    if (apply.includes("compounding") && "take_compounding" in inv) now.compounding = inv.take_compounding;
+    this._live("takings").filter(t => t.inv_id === id).forEach(t => {
+      const changed = Object.fromEntries(Object.entries(now).filter(([k, v]) => t[k] !== v));
+      if (Object.keys(changed).length) this._localEdit("takings", t.id, changed); });
     return id;
   }
   getInvestment(id) {

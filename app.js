@@ -16,7 +16,7 @@ const datesIn = s => String(s ?? "").replace(/\b(\d{4})-(\d\d)-(\d\d)\b/g, "$3-$
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.9.0";
+const APP_VERSION = "1.10.0";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -934,8 +934,7 @@ function invSheet(i = null, prefill = {}) {
     ${field("Interest", sel("payout", [["cumulative", "Reinvested"], ["payout", "Paid out to me"]], v.payout))}
     ${field("Start date", inp("start_date", v.start_date, 'type="date" required'))}${field("Maturity date", inp("maturity_date", v.maturity_date, 'type="date"'))}
     ${field("When it matures", sel("auto_renew", [["yes", "Renews with the interest added"], ["no", "Stops"], ...(renew === "ask" ? [["ask", "Ask me then"]] : [])], renew), "full")}
-    ${field("If I take money: bank's interest (%)", inp("take_rate", v.take_rate ?? v.take_rate_now ?? 14, 'inputmode="decimal"'))}
-    ${field("Its compounding", sel("take_compounding", MC.methods, v.take_compounding || "yearly"))}
+    ${MC.takeFields(i)}
     ${ownerFields(v, all)}
     ${field("Tags", inp("tags", v.tags, 'placeholder="tax saver, emergency"'), "full")}
     ${field("Notes", `<textarea name="notes">${esc(v.notes || "")}</textarea>`, "full")}
@@ -951,11 +950,14 @@ function invSheet(i = null, prefill = {}) {
       if (act === "back") return back();
       if (act === "history") return historySheet(i.id, `History: ${i.name}`, back);
       if (act === "delete") { if (!confirm(`Delete "${i.name}"${i.taken_count ? ", the money taken from it and its links" : ""}?${familyOn() ? " It is archived in the family history." : ""}`)) return; await commit(() => S.store.deleteRow("investments", i.id), "Deleted"); return closeSheet(); }
-      await commit(() => S.store.saveInvestment(Object.assign({}, fd, {id: i?.id, status: fd.closed ? "closed" : "active", private: fd.private ? 1 : 0})), i ? "Saved" : "Investment added");
+      const data = Object.assign({}, fd, {id: i?.id, status: fd.closed ? "closed" : "active", private: fd.private ? 1 : 0});
+      delete data.take_rate; delete data.take_compounding; Object.assign(data, MC.takeData(i, fd));
+      await commit(() => S.store.saveInvestment(data), data.take_apply.length ? "Saved. Money taken was recalculated" : i ? "Saved" : "Investment added");
       i ? back() : closeSheet();
     },
     f => { const upd = () => {
       const g = n => f.elements[n].value, p = +String(g("principal")).replace(/,/g, "") || 0, r = +g("rate") || 0, st = g("start_date"), mt = g("maturity_date"), po = g("payout") === "payout";
+      MC.takeNote(i, f);
       $("cbox").style.display = f.elements.closed.checked ? "grid" : "none";
       if (!p || !st) return $("ip").textContent = "";
       const on = mt && mt < today() ? mt : today();
