@@ -49,6 +49,13 @@ const CSS = `
 .mc-scroll th,.mc-scroll td{padding:7px 6px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;border-bottom:1px solid var(--line)}
 .mc-scroll th{font-size:12px;font-weight:600;color:var(--muted)}.mc-scroll th:first-child,.mc-scroll td:first-child{text-align:left;padding-left:0}.mc-scroll tfoot td{font-weight:700;border-top:1px solid var(--line-2);border-bottom:0}
 .mc-chart svg{display:block;width:100%;height:auto}.mc-chart text{font-size:11px;fill:var(--muted)}
+.mc-find{font:inherit;font-size:16px!important;width:100%;box-sizing:border-box;margin:0 0 8px!important;color:var(--ink);background-color:var(--t-input-bg,var(--surface-2));border:1px solid var(--line-2);border-radius:12px;padding-top:10px;padding-bottom:10px}.sheet .mc-find{padding-left:14px;padding-right:14px;-webkit-appearance:none;appearance:none}.mc-find:focus{outline:2px solid var(--accent);outline-offset:1px}
+.mc-pick{max-height:max(96px,min(300px,46vh,calc(92vh - 300px)));overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--line-2);border-radius:12px}
+.mc-pick .mc-opt{display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;justify-content:flex-start;gap:11px;padding:10px 12px;margin:0;cursor:pointer;font-size:14.5px;font-weight:500;color:var(--ink);border-bottom:1px solid var(--line);max-width:none}
+.mc-pick .mc-opt:last-of-type{border-bottom:0}.mc-pick .mc-opt[hidden]{display:none}.mc-pick .mc-opt:hover{background:var(--hover)}
+.mc-pick .mc-opt:has(input:checked){background:color-mix(in oklab,var(--accent) 12%,transparent)}.mc-pick .mc-opt:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
+.mc-pick input{flex:none;width:19px;height:19px;margin:0;accent-color:var(--accent)}.mc-pick .nm{flex:1;min-width:0;overflow-wrap:anywhere}.mc-pick .ct{flex:none;font-size:12.5px;color:var(--ink-2);font-weight:500}
+.mc-none{padding:14px 12px;font-size:13.5px;color:var(--ink-2)}
 .mc-page details>summary{cursor:pointer;font-weight:600;font-size:13.5px;margin-top:12px;color:var(--ink-2)}
 @media(max-width:480px){.mc-scroll table{font-size:12px}.mc-scroll th,.mc-scroll td{padding:7px 2px}.mc-scroll th{font-size:11.5px}}
 @media(min-width:760px){.mc-eq{grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}.mc-eq div{display:block}.mc-eq b{display:block;font-size:17px;margin-top:2px}}
@@ -448,6 +455,37 @@ function balance(el) {
   const rest = [...cols[0].children].slice(1), h = cols.map(c => c.firstElementChild.offsetHeight);
   rest.forEach(card => { const tall = card.offsetHeight + 14, n = h[1] < h[0] ? 1 : 0; cols[n].append(card); h[n] += tall; });
 }
-return {invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, earnings, coming, st}};
+// ------------------------------------------------------------------ lending: filter by borrower (one or several names)
+const whoKey = l => String(l.borrower || "").trim().toLowerCase();  // "Ravi" and "ravi " are the same person
+/** Each borrower once: {key, name, n}, A to Z. */
+function borrowers(loans) {
+  const m = {};
+  loans.forEach(l => { const k = whoKey(l); (m[k] = m[k] || {key: k, name: String(l.borrower || "").trim(), n: 0}).n++; const t = String(l.borrower || "").trim(); if (m[k].name === k && t !== k) m[k].name = t; });
+  return Object.values(m).sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true, sensitivity: "base"}));
+}
+/** Names chosen before that no longer exist (renamed or deleted) are dropped, so they can't hide everything. */
+function pruneWho(loans, set) { const have = new Set(loans.map(whoKey)); [...set].forEach(k => { if (!have.has(k)) set.delete(k); }); }
+/** "All borrowers", "Ravi", "Ravi, Gita" or "3 borrowers". */
+function whoText(loans, set) {
+  const on = borrowers(loans).filter(b => set.has(b.key));
+  return !on.length ? "All borrowers" : on.length <= 2 ? on.map(b => b.name).join(", ") : `${on.length} borrowers`;
+}
+/** Tick list with a search box, drawn into `el`. Changes `set` and calls `changed` at every tick. */
+function whoPicker(el, loans, set, changed) {
+  const all = borrowers(loans);
+  el.innerHTML = `${all.length > 6 ? `<input type="search" class="mc-find" placeholder="Find a name" aria-label="Find a name" autocomplete="off">` : ""}
+    <div class="mc-pick" role="group" aria-label="Borrowers">${all.map((b, i) => `<label class="mc-opt"><input type="checkbox" data-who="${i}"${set.has(b.key) ? " checked" : ""}><span class="nm">${esc(b.name)}</span><span class="ct">${b.n} loan${b.n > 1 ? "s" : ""}</span></label>`).join("")}
+    <div class="mc-none" hidden>No borrower with that name</div></div>`;
+  const rows = [...el.querySelectorAll(".mc-opt")], find = el.querySelector(".mc-find"), none = el.querySelector(".mc-none");
+  el.querySelector(".mc-pick").addEventListener("change", e => { const b = all[+e.target.dataset.who]; if (!b) return; e.target.checked ? set.add(b.key) : set.delete(b.key); changed(); });
+  if (find) {
+    find.addEventListener("input", () => { const q = find.value.trim().toLowerCase(); let n = 0; rows.forEach((r, i) => { r.hidden = !all[i].key.includes(q); if (!r.hidden) n++; }); none.hidden = n > 0; });
+    // Enter ticks the only name left instead of closing the window.
+    find.addEventListener("keydown", e => { if (e.key !== "Enter") return; e.preventDefault(); const left = rows.filter(r => !r.hidden); if (left.length === 1) left[0].querySelector("input").click(); });
+  }
+  return () => el.querySelectorAll("[data-who]").forEach(x => { x.checked = set.has(all[+x.dataset.who].key); });  // redraw the ticks
+}
+const isWho = (l, set) => !set.size || set.has(whoKey(l));
+return {borrowers, pruneWho, whoText, whoPicker, isWho, invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, earnings, coming, st}};
 };
 })(typeof window !== "undefined" ? window : globalThis);

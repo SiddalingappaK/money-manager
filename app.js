@@ -16,11 +16,11 @@ const datesIn = s => String(s ?? "").replace(/\b(\d{4})-(\d\d)-(\d\d)\b/g, "$3-$
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.7.0";
+const APP_VERSION = "1.8.0";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
-  fl: {q: "", status: "open", owner: "", middleman: "", tags: new Set(), overdue: false, overdueDays: 365, from: "", to: "", sort: "total_due"},
+  fl: {q: "", status: "open", who: new Set(), owner: "", middleman: "", tags: new Set(), overdue: false, overdueDays: 365, from: "", to: "", sort: "total_due"},
   fi: {q: "", status: "active", owner: "", kind: "", inst: "", holder: "", tags: new Set(), within: "", sort: "maturity_date", by: "institution"},
   ex: null, exPersist: null, exSyncing: false, exError: "", exErrorCode: "", exLeft: 0,
   // Expenses: range and acct (top) drive totals, charts and list; kind (a tapped total), cat, min and q only filter the list.
@@ -654,7 +654,7 @@ const isOverdue = l => l.status === "open" && l.days_since_payment >= S.fl.overd
 const daysText = n => n === 365 ? "1 year" : `${n} days`;
 function filteredLoans(all) {
   const f = S.fl, q = f.q.trim().toLowerCase();
-  return all.filter(l => (f.status === "all" || l.status === f.status) && (!f.owner || ownerOf(l) === f.owner) &&
+  return all.filter(l => (f.status === "all" || l.status === f.status) && MC.isWho(l, f.who) && (!f.owner || ownerOf(l) === f.owner) &&
     (!f.middleman || (l.middleman || "(direct)") === f.middleman) && [...f.tags].every(t => tagsOf(l.tags).includes(t)) &&
     (!f.from || l.start_date >= f.from) && (!f.to || l.start_date <= f.to) && (!f.overdue || isOverdue(l)) &&
     (!q || `${l.borrower} ${l.middleman} ${l.tags} ${l.notes} ${ownerOf(l)}`.toLowerCase().includes(q)));
@@ -663,7 +663,8 @@ const LOAN_SORTS = {total_due: ["Biggest balance", (a, b) => b.total_due - a.tot
   start_date: ["Recently lent", (a, b) => (a.start_date < b.start_date ? 1 : -1)], borrower: ["Name A–Z", (a, b) => a.borrower.localeCompare(b.borrower)],
   days_since_payment: ["Longest without payment", (a, b) => b.days_since_payment - a.days_since_payment]};
 function renderLending() {
-  const all = S.store.listLoans(asof()), rows = filteredLoans(all).sort(LOAN_SORTS[S.fl.sort][1]), open = rows.filter(l => l.status === "open");
+  const all = S.store.listLoans(asof()); MC.pruneWho(all, S.fl.who);
+  const rows = filteredLoans(all).sort(LOAN_SORTS[S.fl.sort][1]), open = rows.filter(l => l.status === "open");
   const sum = (k, a = rows) => a.reduce((t, l) => t + (+l[k] || 0), 0), dueNow = open.reduce((t, l) => t + Math.max(0, l.interest_due), 0), od = open.filter(isOverdue);
   const nf = activeLoanFilters();
   const base = new Date(asof().slice(0, 7) + "-01T00:00:00"), months = [];
@@ -679,6 +680,7 @@ function renderLending() {
     <div class="seg" id="lStatus">${[["open", "Open"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => `<button data-v="${v}" class="${S.fl.status === v ? "on" : ""}">${l}</button>`).join("")}</div>
     <div class="bar"><input type="search" id="lq" placeholder="Search loans" aria-label="Search borrower, middleman or tag" title="Search borrower, middleman or tag" value="${esc(S.fl.q)}">
       <button class="btn" id="lFilt">Filters${nf ? `<span class="badge-n">${nf}</span>` : ""}</button></div>
+    ${MC.borrowers(all).length > 1 ? `<div class="bar whobar"><button class="pickbtn${S.fl.who.size ? " on" : ""}" id="lWho" aria-haspopup="dialog"><span>${esc(MC.whoText(all, S.fl.who))}</span></button>${S.fl.who.size ? `<button class="btn" id="lWhoX" aria-label="Show all borrowers">✕</button>` : ""}</div>` : ""}
     <div class="totals"><span>${rows.length} loan(s) · sorted by ${LOAN_SORTS[S.fl.sort][0].toLowerCase()}</span><span>to collect <b>${inr(sum("outstanding", open) + dueNow)}</b></span></div>
     ${all.length ? `<details class="card charts" ${chartsOpen("L") ? "open" : ""} id="lCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody cgrid">
       <div><div class="ctitle">Interest received per month</div><div id="lCol"></div></div>
@@ -697,9 +699,11 @@ function renderLending() {
   $("lStatus").onclick = e => { const b = e.target.closest("button"); if (b) { S.fl.status = b.dataset.v; render(); } };
   $("lq").oninput = e => { S.fl.q = e.target.value; const pos = e.target.selectionStart; renderLending(); const q = $("lq"); q.focus(); q.setSelectionRange(pos, pos); };
   $("lFilt").onclick = () => loanFilterSheet(all);
+  if ($("lWho")) $("lWho").onclick = () => whoSheet(all);
+  if ($("lWhoX")) $("lWhoX").onclick = () => { S.fl.who.clear(); render(); };
   document.querySelectorAll("#lList [data-id]").forEach(b => b.onclick = () => loanDetail(b.dataset.id));
 }
-function activeLoanFilters() { const f = S.fl; return [f.owner, f.middleman, f.from, f.to, f.overdue].filter(Boolean).length + f.tags.size; }
+function activeLoanFilters() { const f = S.fl; return [f.owner, f.middleman, f.from, f.to, f.overdue].filter(Boolean).length + f.tags.size; }  // borrowers show on their own button
 function loanCard(l) {
   const od = isOverdue(l);
   const last = l.last_payment ? (l.days_since_payment <= 0 ? "paid today" : `paid ${l.days_since_payment}d ago`) : `no payment yet · ${l.days_since_payment}d`;
@@ -710,6 +714,15 @@ function loanCard(l) {
       <span>Interest due <b ${l.interest_due > 0.5 ? `class="due"` : `style="color:var(--good)"`}>${l.interest_due < -0.5 ? "−" + inr(-l.interest_due) + " adv." : inr(l.interest_due)}</b></span>
       ${l.status === "closed" ? `<span class="badge grey">Closed ${d8(l.closed_date)}</span>` : `<span class="badge ${od ? "red" : l.last_payment ? "green" : "grey"}">${last}</span>`}</div>
     ${tagsOf(l.tags).length ? `<div style="margin-top:6px">${tagsOf(l.tags).map(t => `<span class="tag sm">${esc(t)}</span>`).join("")}</div>` : ""}</div></button>`;
+}
+/** Tick one or more borrowers; only their loans stay in the list, the totals and the charts. */
+function whoSheet(all) {
+  const set = new Set(S.fl.who);
+  openSheet(`<h2>Borrowers</h2><p class="hint">Tick the names you want to see.</p><div id="whoList"></div>
+    <div class="acts"><button value="none" class="btn">All borrowers</button><button value="ok" class="btn primary grow">Show loans</button></div>`,
+    async (fd, act) => { if (act === "none") set.clear(); S.fl.who = set; closeSheet(); render(); },
+    f => { const go = f.querySelector('[value="ok"]'), say = () => { go.textContent = set.size ? `Show ${MC.whoText(all, set).length < 22 ? MC.whoText(all, set) : `${set.size} borrowers`}` : "Show all"; };
+      MC.whoPicker(f.querySelector("#whoList"), all, set, say); say(); });
 }
 function loanFilterSheet(all) {
   const f = S.fl;
