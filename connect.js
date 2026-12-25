@@ -79,6 +79,70 @@ const CSS = `
 @media(min-width:1100px){.mc-page{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}.mc-page>.w{grid-column:1/-1}.mc-col{display:flex;flex-direction:column;gap:14px;min-width:0}}
 `;
 
+/* ------------------------------------------------------------------ dates: always DD-MM-YYYY
+ * A browser's own date box shows the date in the computer's language (English US = month first). Every date box in
+ * both apps is shown instead as a text box in DD-MM-YYYY with a calendar button. The original box stays in the form,
+ * invisible, under the calendar button: it keeps the name, the value (YYYY-MM-DD), min/max, required and its events,
+ * so the code around it works as before. Typing works too: 25122026, 25-12-2026, 25/12/2026 (and 25/12/26 on leaving). */
+(function () {
+  if (typeof document === "undefined" || typeof HTMLInputElement === "undefined") return;
+  const pad = n => String(n).padStart(2, "0");
+  const toDmy = iso => /^\d{4}-\d\d-\d\d$/.test(iso || "") ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}` : "";
+  /** "" = empty, null = not a date, else YYYY-MM-DD. Two-digit years only when `loose` (on leaving the box). */
+  function parse(t, loose) {
+    t = String(t || "").trim(); if (!t) return "";
+    const m = t.match(loose ? /^(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4}|\d{2})$/ : /^(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4})$/) || t.match(/^(\d{2})(\d{2})(\d{4})$/);
+    if (!m) return null;
+    const d = +m[1], mo = +m[2], y = m[3].length === 2 ? 2000 + +m[3] : +m[3], x = new Date(y, mo - 1, d);
+    return x.getFullYear() === y && x.getMonth() === mo - 1 && x.getDate() === d ? `${y}-${pad(mo)}-${pad(d)}` : null;
+  }
+  const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  function enhance(n) {
+    if (n.dataset.dmy || !n.parentNode) return;
+    n.dataset.dmy = "1";
+    const w = document.createElement("span"), t = document.createElement("input"), ic = document.createElement("span");
+    w.className = "dmy"; ic.className = "dmy-i"; ic.setAttribute("aria-hidden", "true");
+    t.className = ("dmy-t " + n.className).trim(); t.placeholder = "DD-MM-YYYY"; t.setAttribute("inputmode", "numeric");
+    t.autocomplete = "off"; t.size = 10; t.maxLength = 10; t.required = n.required; t.disabled = n.disabled;
+    t.setAttribute("aria-label", n.getAttribute("aria-label") || (n.closest("label") ? "" : "Date") || "Date");
+    if (!t.getAttribute("aria-label")) t.removeAttribute("aria-label");
+    if (n.getAttribute("style")) t.setAttribute("style", n.getAttribute("style"));
+    if (n.title) t.title = n.title;
+    n.parentNode.insertBefore(w, n); w.append(t, ic, n);
+    n.classList.add("dmy-n"); n.tabIndex = -1; n.setAttribute("aria-hidden", "true"); n.removeAttribute("autofocus");
+
+    Object.defineProperty(n, "value", {configurable: true, get() { return proto.get.call(n); }, set(v) { proto.set.call(n, v); show(); }});
+    const fire = type => n.dispatchEvent(new Event(type, {bubbles: true}));
+    const check = iso => { t.setCustomValidity(iso === null ? "Type the date as DD-MM-YYYY" : iso && n.min && iso < n.min ? `Choose ${toDmy(n.min)} or later` : iso && n.max && iso > n.max ? `Choose ${toDmy(n.max)} or earlier` : ""); };
+    const show = () => { const v = proto.get.call(n); t.value = toDmy(v); check(v); };
+    t.addEventListener("input", e => { e.stopPropagation(); const iso = parse(t.value, false); check(iso);
+      if (iso !== null && iso !== proto.get.call(n)) { proto.set.call(n, iso); fire("input"); } });
+    t.addEventListener("change", e => { e.stopPropagation(); const iso = parse(t.value, true); check(iso);
+      if (iso === null) return; const was = proto.get.call(n); proto.set.call(n, iso); t.value = toDmy(iso); check(iso); if (was !== iso) fire("input"); fire("change"); });
+    t.addEventListener("keydown", e => { if (e.key === "ArrowDown" && e.altKey) { e.preventDefault(); try { n.showPicker(); } catch (x) { /* older browser */ } } });
+    n.addEventListener("input", show); n.addEventListener("change", show);
+    n.addEventListener("click", () => { try { n.showPicker(); } catch (x) { /* the browser opens its own picker */ } });
+    n.addEventListener("invalid", () => t.focus());
+    show();
+  }
+  const scan = root => { if (root.matches && root.matches('input[type="date"]')) enhance(root); if (root.querySelectorAll) root.querySelectorAll('input[type="date"]').forEach(enhance); };
+  const css = `.dmy{position:relative;display:block;min-width:0;max-width:100%}
+.toolbar .dmy,.tgrp .dmy,label.hint .dmy,.mc-when .dmy,p .dmy{display:inline-block;vertical-align:middle}
+.bar .dmy{flex:1;min-width:0}
+html .dmy>input.dmy-t{width:100%;box-sizing:border-box;padding-right:38px!important;font-variant-numeric:tabular-nums}
+.toolbar .dmy>input.dmy-t,.tgrp .dmy>input.dmy-t,label.hint .dmy>input.dmy-t,.mc-when .dmy>input.dmy-t{width:calc(10ch + 58px)}
+html .dmy>input.dmy-n{position:absolute!important;inset:0 0 0 auto!important;width:40px!important;height:auto!important;min-width:0!important;max-width:none!important;padding:0!important;margin:0!important;border:0!important;opacity:0!important;cursor:pointer;box-shadow:none!important;background:none!important;outline:none!important}
+.dmy-i{position:absolute;right:12px;top:50%;width:16px;height:16px;margin-top:-8px;pointer-events:none;background:currentColor;opacity:.62;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3.5' y='5' width='17' height='15.5' rx='2'/%3E%3Cpath d='M3.5 10h17M8 3v4M16 3v4'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3.5' y='5' width='17' height='15.5' rx='2'/%3E%3Cpath d='M3.5 10h17M8 3v4M16 3v4'/%3E%3C/svg%3E") center/contain no-repeat}
+.dmy:has(input.dmy-n:focus-visible) .dmy-i{opacity:1}`;
+  function start() {
+    if (!document.getElementById("dmyCss")) document.head.append(Object.assign(document.createElement("style"), {id: "dmyCss", textContent: css}));
+    scan(document.body);
+    new MutationObserver(list => list.forEach(r => r.addedNodes.forEach(x => { if (x.nodeType === 1) scan(x); }))).observe(document.body, {childList: true, subtree: true});
+  }
+  if (document.body) start(); else document.addEventListener("DOMContentLoaded", start);
+  root.MMDates = {parse, toDmy};
+})();
+
 root.MMConnect = function (ui) {
 const {esc, inr, pct, d8, field, inp, sel, dl, tagsOf, uniq} = ui;
 if (!document.getElementById("mcCss")) document.head.append(Object.assign(document.createElement("style"), {id: "mcCss", textContent: CSS}));
@@ -320,11 +384,11 @@ async function linkForm({t = null, loan = null, link = null, back = null}) {
   const rowsL = link ? [loan] : loan ? [c.loans.find(x => x.id === loan.id)] : c.loans.filter(x => left(x) > 0.5 && !joined(t.id, x.id)).sort((a, b) => (a.status === "closed") - (b.status === "closed"));
   const most = (a, b) => a && b ? Math.max(0, Math.min(link ? a.unlinked + link.amount : a.unlinked, link ? left(b) + link.amount : left(b))) : 0;
   const inv = t && c.investments.find(x => x.id === t.inv_id);
-  ui.open(`${title(link ? "Change this link" : "Link money taken to lending")}
-    <p class="hint">Say how much of the money taken from a deposit went into a loan. One loan can use several deposits, and one deposit can go to several people.</p>
+  ui.open(`${title(link ? "Change this link" : "Link an LD/AD loan to lending")}
+    <p class="hint">Say how much of an LD/AD loan went into a loan you gave. One loan can use several LD/AD loans, and one LD/AD loan can go to several people.</p>
     <div class="${ui.grid}">
-      ${field("Money taken", sel("taking_id", rowsT.map(x => [x.id, `${inr(x.amount)} on ${d8(x.date)}, ${x.inv_name}`]), t?.id), "full")}
-      ${rowsL.length ? field("Lent to", sel("loan_id", rowsL.map(x => [x.id, `${x.borrower}: ${inr(x.lent)} on ${d8(x.start_date)}${x.status === "closed" ? " (closed)" : ""}`]), loan?.id), "full") : `<p class="full hint">There is no loan left to link. Lend the money first.</p>`}
+      ${field("LD/AD loan", sel("taking_id", rowsT.map(x => [x.id, `${x.fd_number || x.inv_name}, ${inr(x.amount)}, ${d8(x.date)}`]), t?.id), "full")}
+      ${rowsL.length ? field("Lent to", sel("loan_id", rowsL.map(x => [x.id, `${x.borrower}, ${inr(x.lent)}, ${d8(x.start_date)}${x.status === "closed" ? " (closed)" : ""}`]), loan?.id), "full") : `<p class="full hint">There is no loan left to link. Lend the money first.</p>`}
       ${rowsL.length ? field("Amount that went into it (₹)", inp("amount", link ? link.amount : "", 'required inputmode="decimal" autocomplete="off"'), "full") : ""}
       <div class="full hint" data-out aria-live="polite"></div>
     </div>${foot(`${link ? btn("unlink", "Remove link", "danger") : ""}${btn("back", "Back")}${t && !link ? btn("new", "Lend to someone new") : ""}${rowsL.length && rowsT.length ? btn("save", "Save", "primary grow", "") : ""}`)}`,
@@ -354,8 +418,8 @@ function loanPart(det) {
   return `<div class="mc-h"><span>Money from your investments</span>${links.length ? `<span class="r">${inr(l.linked)}</span>` : ""}</div>
     ${links.length ? `<div class="mc-list">${links.map(k => linkRow(k, "fd")).join("")}</div>
       ${sums([["Interest from this loan", inr(l.interest_accrued, 2)], ["Bank's interest", inr(l.bank_interest, 2)], ["Your profit so far", signed(l.profit, 2)], ["Profit received", signed(l.profit_received, 2)]])}
-      <p class="hint">Profit received = interest the borrower has paid minus interest you have paid the bank.</p>` : `<p class="hint">If this money came from one of your deposits, link it to see your profit.</p>`}
-    ${det.can_link && l.lent - l.linked > 0.5 ? `<button type="button" class="${ui.btn} sm" data-addlink="1">Link money from an investment</button>` : ""}`;
+      <p class="hint">Profit received = interest the borrower has paid minus interest you have paid the bank.</p>` : `<p class="hint">If this money came from an LD/AD loan on one of your deposits, link it to see your profit.</p>`}
+    ${det.can_link && l.lent - l.linked > 0.5 ? `<button type="button" class="${ui.btn} sm" data-addlink="1">Link an LD/AD loan</button>` : ""}`;
 }
 function wireLoanPart(f, det, back) {
   wireLinks(f, det.links || [], back, takeDetail);
@@ -631,6 +695,15 @@ function discountText(r, day, clear, amount) {
   if (r.due_after < -0.005) out.push(`${inr(-r.due_after, 2)} more than needed is kept as interest paid in advance.`);
   return out.join("<br>");
 }
+/** Two facts about an open loan: when money last came, and the date interest is clear up to (with the days since).
+ *  {paid, clear, cls}: cls is "red" when the interest is unpaid for `late` days or more, "amber" when unpaid, "green" when clear. */
+function payState(l, late) {
+  const days = n => `${n} day${n === 1 ? "" : "s"}`;
+  const paid = l.last_payment ? (l.days_since_payment <= 0 ? "Paid today" : `Paid ${days(l.days_since_payment)} ago`) : "No payment yet";
+  const n = l.days_unpaid || 0, clear = l.interest_clear_to ? d8(l.interest_clear_to) : "";
+  return {paid, cls: n === 0 ? "green" : n >= late ? "red" : "amber",
+    clear: n === 0 ? `Interest clear up to ${clear}` : `Interest unpaid ${days(n)} · since ${clear}`, short: n === 0 ? `clear to ${clear}` : `unpaid ${n}d since ${clear}`};
+}
 /** Extra words for one entry of a loan: a discount and the date interest is clear up to. */
 const entryNote = p => [p.discount >= 0.005 && `discount ${inr(p.discount, 2)}`, p.kind === "interest" && p.clear_to && `clear up to ${d8(p.clear_to)}`].filter(Boolean).join(" · ");
 /** In the loan window, for a loan that compounds. */
@@ -644,6 +717,6 @@ function replaceWarning(data, invs, loans) {
   const n = (k, one, many) => `${k} ${k === 1 ? one : many}`, has = k => Array.isArray(data && data[k]) ? data[k].length : 0;
   return `Replace deletes everything on Investments and Lending first:\n• ${n(invs, "investment", "investments")}\n• ${n(loans, "loan", "loans")} with all payments\n\nThe file contains ${n(has("investments"), "investment", "investments")} and ${n(has("loans"), "loan", "loans")}.${loans && !has("loans") ? "\nIt has NO loans, so your lending would be gone." : invs && !has("investments") ? "\nIt has NO investments, so yours would be gone." : ""}\n\nDelete and replace?`;
 }
-return {discountText, entryNote, takeFields, takeData, takeNote, loanTypes: LOAN_TYPES, loanWord, loanTypeHint, loanTypeNote, restoreChoice, replaceWarning, borrowers, pruneWho, whoText, whoPicker, isWho, invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, funding, sources, earnings, coming, st}};
+return {payState, discountText, entryNote, takeFields, takeData, takeNote, loanTypes: LOAN_TYPES, loanWord, loanTypeHint, loanTypeNote, restoreChoice, replaceWarning, borrowers, pruneWho, whoText, whoPicker, isWho, invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, funding, sources, earnings, coming, st}};
 };
 })(typeof window !== "undefined" ? window : globalThis);

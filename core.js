@@ -251,14 +251,24 @@ function loanLedger(loan, payments, asof, parts = null, months = null) {
   }
   run(end);
   rows.forEach((r, i) => { r.discount = r2(rowCut[i]); });  // what each payment let go, including days it settled ahead (up to asof)
+  // The date interest is clear up to: the day by which the interest earned equals what was paid or let go.
+  const plus = (s, n) => { const x = new Date(s + "T00:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+  const settled = paidInt + discount; let earned = 0, clearOn = start, all = true;
+  for (const [a, b, r] of segs) {
+    const part = r * daysBetween(a, b);
+    if (earned + part <= settled + 0.005) { earned += part; clearOn = b; continue; }
+    clearOn = r > 0 ? plus(a, Math.trunc((settled - earned + 0.005) / r)) : a; all = false; break;
+  }
+  if (all) { const daily = (principal + carried) * dr; if (daily > 0 && settled - earned > 0.005) clearOn = plus(end, Math.trunc((settled - earned + 0.005) / daily)); }
+  if (clearMax && clearMax > clearOn) clearOn = clearMax;
   const ref = lastPayment || start, since = daysBetween(ref, asof);
   const summary = {
     lent: r2(lent), outstanding: r2(principal), interest_accrued: r2(accrued - discount), interest_paid: r2(paidInt),
     principal_repaid: r2(paidPrin), interest_due: r2(due), total_due: r2(principal + Math.max(due, 0)),
     advance_interest: due < 0 ? r2(-due) : 0, overpaid: r2(extra), received: r2(paidInt + paidPrin + extra),
     monthly_interest: r2((principal + carried) * dr * 365 / 12), last_payment: lastPayment,
-    days_since_payment: since, days_unpaid: clearMax && clearMax > ref ? Math.max(0, daysBetween(clearMax, asof)) : since,
-    interest_discount: r2(discount), interest_clear_to: clearMax, settled: principal < 0.5 && due < 0.5,
+    days_since_payment: since, days_unpaid: Math.max(0, daysBetween(clearOn, minD(asof, end))),  // since interest is clear up to (0 while clear)
+    interest_discount: r2(discount), interest_clear_to: clearOn, settled: principal < 0.5 && due < 0.5,
     yearly_rate: r2(+loan.rate * (loan.rate_unit === "month" ? 12 : 1)),
     interest_method: step ? loan.interest_type : "simple", carried: r2(carried),
   };

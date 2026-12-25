@@ -16,7 +16,7 @@ const datesIn = s => String(s ?? "").replace(/\b(\d{4})-(\d\d)-(\d\d)\b/g, "$3-$
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.12.0";
+const APP_VERSION = "1.13.0";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -684,7 +684,7 @@ function renderLending() {
     <div class="totals"><span>${rows.length} loan(s) · sorted by ${LOAN_SORTS[S.fl.sort][0].toLowerCase()}</span><span>to collect <b>${inr(sum("outstanding", open) + dueNow)}</b></span></div>
     ${all.length ? `<details class="card charts" ${chartsOpen("L") ? "open" : ""} id="lCharts"><summary>Charts <span class="chev">▾</span></summary><div class="cbody cgrid">
       <div><div class="ctitle">Interest received per month</div><div id="lCol"></div></div>
-      <div><div class="ctitle">To collect, by middleman</div><div id="lDonut"></div></div></div></details>` : ""}
+      ${new Set(open.map(l => l.middleman || "(direct)")).size > 1 ? `<div><div class="ctitle">To collect, by middleman</div><div id="lDonut"></div></div>` : ""}</div></details>` : ""}
     <div id="lList">${rows.map(loanCard).join("") || (all.length ? `<div class="empty"><b>No loans match</b>Change the filters or Open/Closed.</div>`
       : `<div class="empty"><b>No loans yet</b>Tap <b>+</b> to record money you have given on interest.${familyOn() ? "" : "<br><br>To share with family, open More → Family."}</div>`)}</div>`;
   if (all.length) {
@@ -693,7 +693,7 @@ function renderLending() {
         value: rows.reduce((t, l) => t + ((l.interest_by_month || {})[k] || 0), 0)}; }), "var(--c6)", "Interest received");
     const mids = {}; open.forEach(l => { const k = l.middleman || "(direct)"; mids[k] = (mids[k] || 0) + l.total_due; });
     const cm = colorMap(all.map(l => l.middleman || "(direct)"));
-    donut($("lDonut"), Object.entries(mids).sort((a, b) => b[1] - a[1]).map(([l, v]) => ({label: l, value: v, color: cm[l]})), "To collect");
+    if ($("lDonut")) donut($("lDonut"), Object.entries(mids).sort((a, b) => b[1] - a[1]).map(([l, v]) => ({label: l, value: v, color: cm[l]})), "To collect");
     $("lCharts").ontoggle = e => setChartsOpen("L", e.target.open);
   }
   $("lStatus").onclick = e => { const b = e.target.closest("button"); if (b) { S.fl.status = b.dataset.v; render(); } };
@@ -706,13 +706,13 @@ function renderLending() {
 function activeLoanFilters() { const f = S.fl; return [f.owner, f.middleman, f.from, f.to, f.overdue].filter(Boolean).length + f.tags.size; }  // borrowers show on their own button
 function loanCard(l) {
   const od = isOverdue(l);
-  const last = (l.interest_clear_to && l.interest_clear_to >= asof() && l.status === "open" ? `clear up to ${d8(l.interest_clear_to)} · ` : "") + (l.last_payment ? (l.days_since_payment <= 0 ? "paid today" : `paid ${l.days_since_payment}d ago`) : `no payment yet · ${l.days_since_payment}d`);
+  const ps = MC.payState(l, S.fl.overdueDays);
   return `<button class="item" data-id="${esc(l.id)}"><i class="av" style="--a:${avColor(l.borrower)}">${esc(initials(l.borrower))}</i><div class="ib">
     <div class="row"><span class="t">${esc(l.borrower)}${lock(l)}</span><span class="big">${inr(l.total_due)}</span></div>
     <div class="row sub"><span>${l.middleman ? `via ${esc(l.middleman)}` : "direct"} · ${esc(moneyOf(l))}${waiting(l)}</span><span>to collect</span></div>
     <div class="mini"><span>Lent <b>${inr(l.lent)}</b></span><span>${pct(l.rate)}/${l.rate_unit === "month" ? "mo" : "yr"}${l.interest_method !== "simple" ? " compound" : ""}</span>
       <span>Interest due <b ${l.interest_due > 0.5 ? `class="due"` : `style="color:var(--good)"`}>${l.interest_due < -0.5 ? "−" + inr(-l.interest_due) + " adv." : inr(l.interest_due)}</b></span>
-      ${l.status === "closed" ? `<span class="badge grey">Closed ${d8(l.closed_date)}</span>` : `<span class="badge ${od ? "red" : l.last_payment ? "green" : "grey"}">${last}</span>`}</div>
+      ${l.status === "closed" ? `<span class="badge grey">Closed ${d8(l.closed_date)}</span>` : `<span class="badge grey">${ps.paid}</span><span class="badge ${ps.cls}">${ps.clear}</span>`}</div>
     ${tagsOf(l.tags).length ? `<div style="margin-top:6px">${tagsOf(l.tags).map(t => `<span class="tag sm">${esc(t)}</span>`).join("")}</div>` : ""}</div></button>`;
 }
 /** Tick one or more borrowers; only their loans stay in the list, the totals and the charts. */
@@ -777,8 +777,8 @@ function loanDetail(id) {
   let det; try { det = S.store.loanDetail(id, asof()); } catch (e) { closeSheet(); return toast(e.message); }
   const l = det.loan, closed = l.status === "closed", KN = {interest: "Interest received", repayment: "Money returned", topup: "Lent more"};
   sheetNext = {table: "loans", id: l.id, label: `Loan to ${l.borrower}`, live: () => loanDetail(id)};
-  const ledger = [`<div class="e"><div class="row"><span><span class="badge blue">Lent</span> ${d8(l.start_date)}</span><b>${inr(l.principal, 2)}</b></div></div>`]
-    .concat(det.payments.map(p => `<div class="e"><div class="row"><span><span class="badge ${p.kind === "interest" ? "green" : p.kind === "repayment" ? "amber" : "blue"}">${KN[p.kind]}</span> ${d8(p.date)}</span>
+  const ledger = [`<div class="e"><div class="row"><span><span class="badge blue">Lent</span> <span style="white-space:nowrap">${d8(l.start_date)}</span></span><b>${inr(l.principal, 2)}</b></div></div>`]
+    .concat(det.payments.map(p => `<div class="e"><div class="row"><span><span class="badge ${p.kind === "interest" ? "green" : p.kind === "repayment" ? "amber" : "blue"}">${KN[p.kind]}</span> <span style="white-space:nowrap">${d8(p.date)}</span></span>
       <span><b>${inr(p.amount, 2)}</b> <button class="btn sm" data-editpay="${esc(p.id)}" type="button" aria-label="Change or delete this entry">Edit</button></span></div>
       <div class="sub">${MC.entryNote(p) ? `${MC.entryNote(p)} · ` : ""}${p.to_interest ? `→ interest ${inr(p.to_interest, 2)} ` : ""}${p.to_principal ? `→ principal ${inr(p.to_principal, 2)} ` : ""}· left: ${inr(p.principal_after)} + interest ${p.interest_due_after < -0.005 ? "−" + inr(-p.interest_due_after, 2) + " adv." : inr(p.interest_due_after, 2)}${p.note ? ` · ${esc(p.note)}` : ""}</div></div>`));
   openSheet(`<h2>${esc(l.borrower)}${lock(l)} ${closed ? `<span class="badge grey">Closed</span>` : `<span class="badge green">Open</span>`}</h2>
@@ -789,7 +789,8 @@ function loanDetail(id) {
       <div><small>Principal outstanding</small><b>${inr(l.outstanding, 2)}</b></div><div><small>Interest received</small><b style="color:var(--good)">${inr(l.interest_paid, 2)}</b></div>
       <div><small>Total lent</small><b>${inr(l.lent, 2)}</b></div><div><small>Interest / month now</small><b>${inr(l.monthly_interest, 2)}</b></div>
       ${l.carried ? `<div><small>Unpaid interest added</small><b>${inr(l.carried, 2)}</b></div>` : ""}
-      ${l.interest_discount ? `<div><small>Discount given so far</small><b>${inr(l.interest_discount, 2)}</b></div>` : ""}${l.interest_clear_to ? `<div><small>Interest clear up to</small><b>${d8(l.interest_clear_to)}</b></div>` : ""}</div>
+      ${l.interest_discount ? `<div><small>Discount given so far</small><b>${inr(l.interest_discount, 2)}</b></div>` : ""}${l.interest_clear_to && !closed ? `<div><small>Interest clear up to</small><b>${d8(l.interest_clear_to)}</b>${l.days_unpaid ? `<span class="hint">unpaid ${l.days_unpaid} day${l.days_unpaid === 1 ? "" : "s"}</span>` : ""}</div>` : ""}
+      <div><small>Last payment</small><b>${l.last_payment ? d8(l.last_payment) : "None yet"}</b></div></div>
     ${closed ? "" : `<div class="acts" style="margin-top:0"><button value="repayment" class="btn alt grow" formnovalidate>Money returned</button><button value="interest" class="btn primary grow" formnovalidate>+ Interest received</button></div>`}
     <h3 style="font-size:15px;margin:16px 0 4px">Entries</h3><div class="ledger">${ledger.join("")}</div>
     <p class="hint">Money returned pays interest due first; anything more reduces the principal.${MC.loanTypeNote(l)}</p>
