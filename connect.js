@@ -128,14 +128,16 @@ async function invDetail(id) {
       !closed && i.matures_on && [`${ends} ${d8(i.matures_on)}`, inr(i.maturity_value, 2)],
       i.owed && ["Owed to the bank", inr(i.owed, 2), "mc-neg"], i.owed && !closed && ["Left for you", inr(i.value_today - i.owed, 2)]])}
     ${i.notes ? `<p class="hint">${esc(i.notes)}</p>` : ""}
-    <div class="mc-h"><span>Money taken from it</span>${takes.length ? `<span class="r">${inr(takes.reduce((a, t) => a + t.amount, 0))}</span>` : ""}</div>
-    ${takes.length ? `<div class="mc-list">${takes.map(takeRow).join("")}</div>` : `<p class="hint">Nothing. Use “Take money” when you borrow against this deposit.</p>`}
+    <div class="mc-h"><span>LD/AD loans on this FD</span>${takes.length ? `<span class="r">${inr(takes.reduce((a, t) => a + t.amount, 0))}</span>` : ""}</div>
+    ${takes.length ? `<div class="mc-list">${takes.map(takeRow).join("")}</div>` : `<p class="hint">None. Use “Take LD/AD Loan” when you borrow against this deposit.</p>`}
     ${i.renewal_list.length ? `<div class="mc-h"><span>Renewals</span><span class="r">${i.renewal_list.length}</span></div><div class="mc-list">${[...i.renewal_list].reverse().map(r =>
       `<div ${tap(`data-ren="${r.n}" aria-label="Correct the renewal of ${d8(r.date)}"`)}><div class="m"><b>${d8(r.date)}</b>${r.fixed ? ` <span class="badge blue">corrected</span>` : ""}
         <div class="mc-sub">until ${d8(r.until)} at ${pct(r.rate)}${r.fd_number ? ` · no. ${esc(r.fd_number)}` : ""}</div></div><div class="n"><b>${inr(r.amount, 2)}</b><div class="mc-sub">change</div></div></div>`).join("")}</div>` : ""}
-    ${foot(`${btn("edit", "Edit")}${ui.familyOn() ? btn("history", "History") : ""}${btn("cancel", "Done")}${closed ? "" : btn("take", "Take money", "primary grow")}`)}`,
+    ${foot(`${closed ? btn("reopen", "Reopen", "alt") : btn("close", "Close investment", "end")}${btn("edit", "Edit")}${ui.familyOn() ? btn("history", "History") : ""}${btn("cancel", "Done")}${closed ? "" : btn("take", "Take LD/AD Loan", "primary grow")}`)}`,
     async (fd, act) => {
       if (act === "edit") return ui.editInv(i);
+      if (act === "close") return closeInvForm(i);
+      if (act === "reopen") { await ui.api.reopenInv(i.id); ui.toast(i.taken_count ? "Reopened. LD/AD loan payments recorded when it closed are kept; open a loan to change them." : "Reopened"); return invDetail(id); }
       if (act === "history") return ui.history(i.id, `History: ${i.name}`, () => invDetail(id));
       if (act === "take") return takeForm(i);
       if (act === "renew_yes" || act === "renew_no") { await ui.api.renew(i.id, act === "renew_yes"); ui.toast("Saved"); return invDetail(id); }
@@ -147,6 +149,21 @@ const takeRow = t => `<div ${tap(`data-take="${esc(t.id)}"`)}><div class="m"><b>
     <div class="mc-sub">${pct(t.rate)} a year, ${METHOD_WORD[t.compounding] || "compounded yearly"}${t.linked ? ` · ${inr(t.linked)} lent out` : ""}${t.note ? ` · ${esc(t.note)}` : ""}</div></div>
     <div class="n">${t.settled ? `<b>${inr(t.paid)}</b><div class="mc-sub">paid in all</div>` : `<b>${inr(t.total_due)}</b><div class="mc-sub">to pay back</div>`}</div></div>`;
 
+/** Close (withdraw) a deposit: the day and what the bank paid; LD/AD loans still owed can be paid back from it. */
+function closeInvForm(i) {
+  const day = i.matured && i.matures_on && i.matures_on <= ui.today() ? i.matures_on : ui.today();
+  ui.open(`${title(`Close ${esc(i.name)}`)}
+    <p class="hint">Worth <b>${inr(i.value_today, 2)}</b> today${i.owed ? `, and <b>${inr(i.owed, 2)}</b> is owed to the bank on LD/AD loans` : ""}. Interest stops on the day it closes. Leave the amount empty to use the app's figure.</p>
+    <div class="${ui.grid}">
+      ${field("Closed on", inp("closed_date", day, `type="date" required min="${esc(i.start_date)}" max="${ui.today()}"`))}
+      ${field("Amount received (₹)", inp("closed_amount", "", `inputmode="decimal" autocomplete="off" placeholder="optional"`))}
+      ${i.taken_open ? `<label class="check full"><input type="checkbox" name="pay_back" value="1" checked><span>The bank kept the LD/AD loan from this money: mark ${i.taken_open === 1 ? "it" : `all ${i.taken_open}`} paid back on that day</span></label>` : ""}
+    </div>${foot(`${btn("back", "Back")}${btn("save", "Close investment", "danger grow", "")}`)}`,
+    async (fd, act) => {
+      if (act === "save") { await ui.api.closeInv(Object.assign(fd, {id: i.id, closed_amount: clean(fd.closed_amount), pay_back: fd.pay_back ? 1 : 0})); ui.toast("Investment closed"); }
+      return invDetail(i.id);
+    }, null, about(i));
+}
 function renewForm(i, r) {
   let fix = {}; try { fix = (JSON.parse(i.renewals || "{}") || {})[r.n] || {}; } catch (e) { /* unreadable: show the calculated figures */ }
   ui.open(`${title(`Renewal of ${d8(r.date)}`)}
@@ -175,8 +192,8 @@ function takeNow(i) {
 }
 function takeFields(i) {
   const now = takeNow(i);
-  return `${field(now.n ? "Bank's interest on money taken (%)" : "If I take money: bank's interest (%)", inp("take_rate", now.rate, `inputmode="decimal"${now.rates.length > 1 ? ` placeholder="now ${esc(now.rates.join(" and "))}"` : ""}`))}
-      ${field(now.n ? "Compounding of money taken" : "Its compounding", sel("take_compounding", now.types.length > 1 ? [["", "Keep each"], ...METHODS] : METHODS, now.type))}
+  return `${field(now.n ? "Bank's interest on LD/AD loans (%)" : "LD/AD loan: bank's interest (%)", inp("take_rate", now.rate, `inputmode="decimal"${now.rates.length > 1 ? ` placeholder="now ${esc(now.rates.join(" and "))}"` : ""}`))}
+      ${field(now.n ? "Compounding of LD/AD loans" : "Its compounding", sel("take_compounding", now.types.length > 1 ? [["", "Keep each"], ...METHODS] : METHODS, now.type))}
       <div class="full hint" data-takenote aria-live="polite" hidden></div>`;
 }
 /** What to save from those two boxes: only what was filled in, and which of them also apply to money already taken. */
@@ -188,11 +205,11 @@ function takeData(i, fd) {
 }
 function takeNote(i, f) {
   const el = f.querySelector("[data-takenote]"), n = takeNow(i).n, on = takeData(i, {take_rate: f.elements.take_rate.value, take_compounding: f.elements.take_compounding.value}).take_apply.length > 0;
-  el.hidden = !on; if (on) el.innerHTML = `<b>Saving also recalculates the ${n === 1 ? "amount" : `${n} amounts`} already taken from this investment</b>, from the day ${n === 1 ? "it was" : "each was"} taken.${n === 1 ? "" : " To change just one, open it and use Edit there."}`;
+  el.hidden = !on; if (on) el.innerHTML = `<b>Saving also recalculates ${n === 1 ? "the LD/AD loan" : `the ${n} LD/AD loans`} on this investment</b>, from the day ${n === 1 ? "it was" : "each was"} taken.${n === 1 ? "" : " To change just one, open it and use Edit there."}`;
 }
 function takeForm(i, t = null) {
   const v = Object.assign({date: ui.today(), rate: i.take_rate_now, compounding: i.take_compounding_now}, t || {});
-  ui.open(`${title(t ? "Edit money taken" : `Take money from ${esc(i.name)}`)}
+  ui.open(`${title(t ? "Edit LD/AD loan" : `Take LD/AD loan on ${esc(i.name)}`)}
     <p class="hint">It is worth <b>${inr(i.value_today, 2)}</b> today${i.owed ? `, and <b>${inr(i.owed, 2)}</b> is owed to the bank` : ""}. The deposit keeps earning its own interest.</p>
     <div class="${ui.grid}">
       ${field("Amount taken (₹)", inp("amount", v.amount, 'required inputmode="decimal" autocomplete="off"'))}
@@ -203,11 +220,11 @@ function takeForm(i, t = null) {
       ${field("Tags (optional)", inp("tags", v.tags, 'placeholder="shop, family" autocomplete="off"'))}
       ${field("Note (optional)", inp("note", v.note, 'placeholder="what it is for" autocomplete="off"'), "full")}
       <div class="full hint" data-out aria-live="polite"></div>
-    </div>${foot(`${btn("back", "Back")}${btn("save", t ? "Save" : "Take money", "primary grow", "")}`)}`,
+    </div>${foot(`${btn("back", "Back")}${btn("save", t ? "Save" : "Take LD/AD Loan", "primary grow", "")}`)}`,
     async (fd, act) => {
       if (act === "back") return t ? takeDetail(t.id) : invDetail(i.id);
       const r = await ui.api.taking(Object.assign(fd, {id: t?.id, inv_id: i.id}));
-      ui.toast(t ? "Saved" : "Money taken"); return takeDetail(r);
+      ui.toast(t ? "Saved" : "LD/AD loan saved"); return takeDetail(r);
     },
     f => { const upd = () => { const g = n => f.elements[n].value, p = +clean(g("amount")) || 0, r = +g("rate") || 0, m = g("compounding");
       f.querySelector("[data-out]").innerHTML = p ? `Bank's interest: about <b>${inr(roughly(p, r, m, 30.4))}</b> after a month, <b>${inr(roughly(p, r, m, 365))}</b> after a year.` : ""; };
@@ -217,7 +234,7 @@ async function takeDetail(id) {
   const [c, t] = await find("takings", id, "That entry is no longer here");
   if (!t) return;
   const i = c.investments.find(x => x.id === t.inv_id), links = c.links.filter(k => k.taking_id === id);
-  ui.open(`${title(`${inr(t.amount)} from ${esc(t.inv_name)} ${t.settled ? `<span class="badge grey">Paid back</span>` : `<span class="badge amber">To pay back</span>`}`)}
+  ui.open(`${title(`LD/AD loan ${inr(t.amount)} on ${esc(t.inv_name)} ${t.settled ? `<span class="badge grey">Paid back</span>` : `<span class="badge amber">To pay back</span>`}`)}
     <div class="hint">Taken ${d8(t.date)} at ${pct(t.rate)} a year, ${METHOD_WORD[t.compounding] || ""}${t.due_date ? ` · you expected to return it by ${d8(t.due_date)}` : ""}${t.note ? `<br>${esc(t.note)}` : ""} ${tagHtml(t.tags)}</div>
     ${ui.meta(t)}
     ${sums([t.settled ? ["Paid back in all", inr(t.paid, 2)] : [`To pay back ${at(c.asof)}`, inr(t.total_due, 2), "mc-neg"], ["Bank's interest", inr(t.interest_accrued, 2)],
@@ -231,7 +248,7 @@ async function takeDetail(id) {
     ${t.unlinked > 0.5 ? btn("link", "Link to lending", "sm") : ""}
     ${t.paybacks.length ? `<div class="mc-h"><span>Paid back</span><span class="r">${inr(t.paid, 2)}</span></div><div class="mc-list">${t.paybacks.map(p => `<div class="mc-row"><div class="m"><b>${inr(p.amount, 2)}</b> on ${d8(p.date)}
       <div class="mc-sub">${inr(p.to_interest, 2)} interest + ${inr(p.to_principal, 2)} of the money${p.note ? ` · ${esc(p.note)}` : ""}</div></div>
-      <button type="button" class="mc-x" data-delback="${esc(p.id)}" aria-label="Delete this payment" title="Delete this payment">✕</button></div>`).join("")}</div>` : ""}
+      <button type="button" class="${ui.btn} sm" data-editback="${esc(p.id)}" aria-label="Edit this payment">Edit</button></div>`).join("")}</div>` : ""}
     ${foot(`${btn("delete", "Delete", "danger")}${btn("edit", "Edit")}${btn("back", "Back")}${t.settled ? "" : btn("pay", "Pay back", "primary grow")}`)}`,
     async (fd, act) => {
       if (act === "back") return invDetail(t.inv_id);
@@ -248,27 +265,28 @@ async function takeDetail(id) {
       if (when) when.onchange = async () => { if (!when.value) return;
         const day = when.value, x = (await ui.load(day)).takings.find(r => r.id === id); if (when.value === day) out.textContent = x ? inr(x.total_due, 2) : "not taken yet"; };
       wireLinks(f, links, () => takeDetail(id));
-      wire(f, "delback", async pid => { if (!confirm("Delete this payment? What you owe is worked out again.")) return;
-        await ui.api.del("paybacks", pid); ui.toast("Deleted"); return takeDetail(id); });
+      wire(f, "editback", pid => payForm(i, t, t.paybacks.find(p => p.id === pid)));
     }, about(i, () => takeDetail(id)));
 }
-function payForm(i, t) {
-  let typed = false;
-  ui.open(`${title("Pay back the bank")}
-    <p class="hint">${inr(t.amount)} taken from ${esc(t.inv_name)} on ${d8(t.date)}. Payments cover the interest first, then the money taken.</p>
+function payForm(i, t, p = null) {
+  let typed = !!p;
+  ui.open(`${title(p ? "Edit payment to the bank" : "Pay back the bank")}
+    <p class="hint">LD/AD loan of ${inr(t.amount)} on ${esc(t.inv_name)}, taken ${d8(t.date)}. Payments cover the interest first, then the loan.</p>
     <div class="${ui.grid}">
-      ${field("Pay back", sel("mode", [["all", "Everything"], ["part", "Part of it"]], "all"))}
-      ${field("Date", inp("date", ui.today(), `type="date" required min="${esc(t.date)}" max="${ui.today()}"`))}
-      ${field("Amount paid (₹)", inp("amount", t.total_due.toFixed(2), 'required inputmode="decimal" autocomplete="off"'), "full")}
-      ${field("Note (optional)", inp("note", "", 'autocomplete="off"'), "full")}
-      <div class="full hint" data-out aria-live="polite"></div>
-    </div>${foot(`${btn("back", "Back")}${btn("save", "Save payment", "primary grow", "")}`)}`,
+      ${field("Pay back", sel("mode", [["all", "Everything"], ["part", "Part of it"]], p ? p.mode : "all"))}
+      ${field("Date", inp("date", p ? p.date : ui.today(), `type="date" required min="${esc(t.date)}" max="${ui.today()}"`))}
+      ${field("Amount paid (₹)", inp("amount", (p ? p.amount : t.total_due).toFixed(2), 'required inputmode="decimal" autocomplete="off"'), "full")}
+      ${field("Note (optional)", inp("note", p ? p.note : "", 'autocomplete="off"'), "full")}
+      <div class="full hint" data-out aria-live="polite">${p ? "Saving works out what you owe the bank again." : ""}</div>
+    </div>${foot(`${p ? btn("delete", "Delete", "danger") : ""}${btn("back", "Back")}${btn("save", p ? "Save" : "Save payment", "primary grow", "")}`)}`,
     async (fd, act) => {
-      if (act === "save") { await ui.api.payback(Object.assign(fd, {taking_id: t.id})); ui.toast("Payment saved"); }
+      if (act === "delete") { if (!confirm("Delete this payment? What you owe is worked out again.")) return; await ui.api.del("paybacks", p.id); ui.toast("Deleted"); return takeDetail(t.id); }
+      if (act === "save") { await ui.api.payback(Object.assign(fd, {id: p?.id, taking_id: t.id})); ui.toast(p ? "Saved" : "Payment saved"); }
       return takeDetail(t.id);
     },
     f => {
       const el = f.elements, out = f.querySelector("[data-out]");
+      if (p) return;  // an edit keeps what was typed; the owed figure would count this payment itself
       const upd = async () => {
         const day = el.date.value; if (!day) return;
         const x = (await ui.load(day)).takings.find(r => r.id === t.id);
@@ -466,7 +484,7 @@ function flow(v) {
           ${k.loan_status === "closed" ? `<div class="mc-sub">closed</div>` : ""}</div><div class="n"><b>${signed(k.profit)}</b><div class="mc-sub">profit so far</div></div></div>`).join("")}</div>` : ""}`; }).join("")}</div></div>`;
   const part = settled => v.investments.map(i => [i, v.takings.filter(t => t.inv_id === i.id && t.settled === settled)]).filter(x => x[1].length).map(x => block(...x)).join("");
   const now = part(false), past = part(true), own = v.loans.filter(l => l.status !== "closed" && !l.link_count), idle = v.investments.filter(i => i.status !== "closed" && !i.taken_open);
-  return `${now || `<p class="hint">No money is taken from a deposit right now. Open an investment and use “Take money”.</p>`}
+  return `${now || `<p class="hint">No LD/AD loan is running right now. Open an investment and use “Take LD/AD Loan”.</p>`}
     ${past ? `<details><summary>Already paid back</summary>${past}</details>` : ""}
     ${own.length || idle.length ? `<p class="hint">Not connected: ${[own.length && `${own.length} loan${own.length > 1 ? "s" : ""} from your own money (${inr(total(own, "total_due"))})`, idle.length && `${idle.length} investment${idle.length > 1 ? "s" : ""} with nothing taken (${inr(total(idle, "value_today"))})`].filter(Boolean).join(", ")}.</p>` : ""}`;
 }
@@ -604,6 +622,17 @@ function loanTypeHint(p, rate, type, was) {
   if (!n) return moved;
   return `<br>Interest not paid is added every ${EVERY[type]} and then earns interest too.${p && rate ? ` If nothing is paid: <b>${after(1)}</b> after 1 year, <b>${after(2)}</b> after 2 years.` : ""}${moved}`;
 }
+/** Under the payment form: what accepting this amount does. `r` = {due_before, discount, due_after} from the preview. */
+function discountText(r, day, clear, amount) {
+  const out = [`Interest owed on ${d8(day)}: <b>${inr(r.due_before, 2)}</b> · paid <b>${inr(amount || 0, 2)}</b>`];
+  out.push(r.discount >= 0.005 ? `Discount${clear > ui.today() ? ` by ${d8(clear)}` : ""}: <b>${inr(r.discount, 2)}</b>` : "No discount: the amount already covers it.");
+  if (clear > day) out.push(`No interest is owed until ${d8(clear)}; it starts again after that.`);
+  else if (clear && clear < day && r.due_after > 0.005) out.push(`Interest from ${d8(clear)} to ${d8(day)} stays owed: ${inr(r.due_after, 2)}.`);
+  if (r.due_after < -0.005) out.push(`${inr(-r.due_after, 2)} more than needed is kept as interest paid in advance.`);
+  return out.join("<br>");
+}
+/** Extra words for one entry of a loan: a discount and the date interest is clear up to. */
+const entryNote = p => [p.discount >= 0.005 && `discount ${inr(p.discount, 2)}`, p.kind === "interest" && p.clear_to && `clear up to ${d8(p.clear_to)}`].filter(Boolean).join(" · ");
 /** In the loan window, for a loan that compounds. */
 const loanTypeNote = l => EVERY[l.interest_method] ? ` Interest not paid is added every ${EVERY[l.interest_method]}, counted from the date lent, and then earns interest too.` : "";
 // ------------------------------------------------------------------ restore a backup: Merge or Replace
@@ -615,6 +644,6 @@ function replaceWarning(data, invs, loans) {
   const n = (k, one, many) => `${k} ${k === 1 ? one : many}`, has = k => Array.isArray(data && data[k]) ? data[k].length : 0;
   return `Replace deletes everything on Investments and Lending first:\n• ${n(invs, "investment", "investments")}\n• ${n(loans, "loan", "loans")} with all payments\n\nThe file contains ${n(has("investments"), "investment", "investments")} and ${n(has("loans"), "loan", "loans")}.${loans && !has("loans") ? "\nIt has NO loans, so your lending would be gone." : invs && !has("investments") ? "\nIt has NO investments, so yours would be gone." : ""}\n\nDelete and replace?`;
 }
-return {takeFields, takeData, takeNote, loanTypes: LOAN_TYPES, loanWord, loanTypeHint, loanTypeNote, restoreChoice, replaceWarning, borrowers, pruneWho, whoText, whoPicker, isWho, invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, funding, sources, earnings, coming, st}};
+return {discountText, entryNote, takeFields, takeData, takeNote, loanTypes: LOAN_TYPES, loanWord, loanTypeHint, loanTypeNote, restoreChoice, replaceWarning, borrowers, pruneWho, whoText, whoPicker, isWho, invDetail, takeForm, takeDetail, linkForm, loanPart, wireLoanPart, renderSummary, methods: METHODS, test: {filtered, figures, funding, sources, earnings, coming, st}};
 };
 })(typeof window !== "undefined" ? window : globalThis);

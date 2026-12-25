@@ -13,17 +13,17 @@ const INV_FIELDS = ["kind", "name", "institution", "holder", "principal", "rate"
   "maturity_date", "tags", "notes", "status", "closed_date", "closed_amount", "owner", "private",
   "fd_number", "auto_renew", "renew_count", "renewals", "take_rate", "take_compounding"];
 // Left out of an upload while never set on this device, so a copy that doesn't have them yet can't blank them.
-const OPTIONAL_FIELDS = ["fd_number", "auto_renew", "renew_count", "renewals", "take_rate", "take_compounding", "interest_type"];
+const OPTIONAL_FIELDS = ["fd_number", "auto_renew", "renew_count", "renewals", "take_rate", "take_compounding", "interest_type", "clear_to"];
 const PERIOD_MONTHS = {yearly: 12, "half-yearly": 6, quarterly: 3, monthly: 1};  // loans that compound
 const LOAN_FIELDS = ["borrower", "middleman", "principal", "rate", "rate_unit", "start_date", "due_date", "tags", "notes",
   "status", "closed_date", "close_note", "owner", "private", "interest_type"];
-const PAY_FIELDS = ["loan_id", "date", "amount", "kind", "note", "entered_at"];
+const PAY_FIELDS = ["loan_id", "date", "amount", "kind", "note", "entered_at", "clear_to"];
 const TAKE_FIELDS = ["inv_id", "date", "amount", "rate", "compounding", "due_date", "note", "tags", "entered_at"];
 const BACK_FIELDS = ["taking_id", "inv_id", "date", "amount", "mode", "note", "entered_at"];
 const LINK_FIELDS = ["taking_id", "inv_id", "loan_id", "amount", "entered_at"];
 const TAKE_RATE = 14;  // what banks usually charge for money taken against a deposit; can be changed per FD and each time
 const TABLES = {investments: INV_FIELDS, loans: LOAN_FIELDS, payments: PAY_FIELDS, takings: TAKE_FIELDS, paybacks: BACK_FIELDS, links: LINK_FIELDS};
-const SYNC_SCHEMA = 3;  // 3: loans that compound. 2: money taken from FDs, paid back and linked to loans. A lower number downloads everything once more.
+const SYNC_SCHEMA = 4;  // 4: interest discounts (clear_to). 3: loans that compound. 2: money taken from FDs, paid back and linked to loans. A lower number downloads everything once more.
 
 class ValidationError extends Error {}
 class FamilyError extends Error { constructor(msg, code = "error") { super(msg); this.code = code; } }
@@ -195,17 +195,30 @@ const dailyRate = (rate, unit) => (rate / 100) * (unit === "month" ? 12 : 1) / 3
 const periodOf = t => Object.prototype.hasOwnProperty.call(PERIOD_MONTHS, t || "") ? PERIOD_MONTHS[t] : 0;
 /** What to store: null for simple, else how often unpaid interest is added. Anything unknown is simple. */
 const interestType = (v, old) => { v = String(v ?? "").trim().toLowerCase(); return periodOf(v) ? v : old ? "simple" : null; };
-/** Same rules as loan_ledger in finance_core.py. `parts` receives [from, to, amount that earned interest] of a compounding loan. */
-function loanLedger(loan, payments, asof, parts = null) {
+/** "Interest clear up to" on an interest payment: null = no discount; "" when one is taken away (so every device hears). */
+const clearTo = (v, old) => { v = String(v ?? "").trim().slice(0, 10); return v ? d(v, "Interest clear up to") : old ? "" : null; };
+/** Same rules as loan_ledger in finance_core.py. `parts` receives [from, to, amount that earned interest]; `months` the
+ *  interest of each month after discounts. */
+function loanLedger(loan, payments, asof, parts = null, months = null) {
   const start = d(loan.start_date);
   let end = asof;
   if (loan.status === "closed" && loan.closed_date) end = minD(end, d(loan.closed_date));
   const dr = dailyRate(+loan.rate, loan.rate_unit);
-  let principal = +loan.principal, lent = principal, due = 0, accrued = 0, paidInt = 0, paidPrin = 0, extra = 0;
-  let cursor = start, lastPayment = null, period = 1, carried = 0;  // carried: unpaid interest that earns interest
-  const rows = [], step = periodOf(loan.interest_type);
-  const earn = until => { if (until <= cursor) return; const acc = (principal + carried) * dr * daysBetween(cursor, until); due += acc; accrued += acc;
-    if (parts) parts.push([cursor, until, principal + carried]); cursor = until; };
+  let principal = +loan.principal, lent = principal, due = 0, accrued = 0, paidInt = 0, paidPrin = 0, extra = 0, discount = 0;
+  let cursor = start, lastPayment = null, period = 1, carried = 0, free = null, freeBy = null, clearMax = null;  // carried: unpaid interest that earns interest
+  const rows = [], segs = [], rowCut = [], step = periodOf(loan.interest_type);  // rowCut: discount given by each payment
+  const piece = (a, b) => {
+    const base = principal + carried, acc = base * dr * daysBetween(a, b); segs.push([a, b, base * dr]); if (parts) parts.push([a, b, base]);
+    const before = due; let cut = 0; due += acc; accrued += acc;
+    if (free && a < free) { const cap = Math.max(before, 0); if (due > cap) { cut = due - cap; due = cap; discount += cut; rowCut[freeBy] += cut; } }  // already settled up to `free`
+    if (months) put(months, a, acc - cut);
+  };
+  const earn = until => {
+    if (until <= cursor) return;
+    let cuts = monthsBetween(cursor, until);
+    if (free && cursor < free && free < until) cuts = [...new Set([...cuts, free])].sort();
+    let a = cursor; for (const b of cuts) { piece(a, b); a = b; } cursor = until;
+  };
   // A payment made on the anniversary itself still counts before the unpaid rest is added.
   const run = to => { while (step && addMonths(start, step * period) < to) { earn(addMonths(start, step * period)); carried = Math.max(due, 0); period++; } earn(to); };
   const sorted = [...payments].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 :
@@ -215,44 +228,45 @@ function loanLedger(loan, payments, asof, parts = null) {
     if (pd > end) continue;
     run(pd);
     const amt = +p.amount;
-    let toInt = 0, toPrin = 0;
-    if (p.kind === "interest") { toInt = amt; due -= amt; paidInt += amt; }
-    else if (p.kind === "repayment") {
+    let toInt = 0, toPrin = 0, cut = 0;
+    if (p.kind === "interest") {
+      toInt = amt; const c = p.clear_to ? d(p.clear_to) : null;
+      if (c) {
+        const keep = c < pd ? segs.reduce((s, [a, b, r]) => s + r * Math.max(0, daysBetween(a > c ? a : c, b < pd ? b : pd)), 0) : 0;
+        const left = Math.min(due - amt, keep);  // interest after `c` stays owed; paying more than needed is kept as advance
+        cut = Math.max(0, due - amt - left); due = left; discount += cut;
+        if (months && cut) put(months, pd, -cut);
+        if (c > pd && (!free || c >= free)) { free = c; freeBy = rows.length; }
+        clearMax = clearMax && clearMax > c ? clearMax : c;
+      } else due -= amt;
+      paidInt += amt;
+    } else if (p.kind === "repayment") {
       toInt = Math.min(amt, Math.max(due, 0)); due -= toInt; paidInt += toInt; toPrin = amt - toInt;
       if (toPrin > principal) { extra += toPrin - principal; toPrin = principal; }
       principal -= toPrin; paidPrin += toPrin;
     } else if (p.kind === "topup") { principal += amt; lent += amt; }
     if (p.kind === "interest" || p.kind === "repayment") { lastPayment = pd; carried = Math.min(carried, Math.max(due, 0)); }  // the newest interest is paid first
-    rows.push(Object.assign({}, p, {to_interest: r2(toInt), to_principal: r2(toPrin), principal_after: r2(principal), interest_due_after: r2(due)}));
+    rowCut.push(cut);
+    rows.push(Object.assign({}, p, {to_interest: r2(toInt), to_principal: r2(toPrin), discount: 0, principal_after: r2(principal), interest_due_after: r2(due)}));
   }
   run(end);
+  rows.forEach((r, i) => { r.discount = r2(rowCut[i]); });  // what each payment let go, including days it settled ahead (up to asof)
+  const ref = lastPayment || start, since = daysBetween(ref, asof);
   const summary = {
-    lent: r2(lent), outstanding: r2(principal), interest_accrued: r2(accrued), interest_paid: r2(paidInt),
+    lent: r2(lent), outstanding: r2(principal), interest_accrued: r2(accrued - discount), interest_paid: r2(paidInt),
     principal_repaid: r2(paidPrin), interest_due: r2(due), total_due: r2(principal + Math.max(due, 0)),
     advance_interest: due < 0 ? r2(-due) : 0, overpaid: r2(extra), received: r2(paidInt + paidPrin + extra),
     monthly_interest: r2((principal + carried) * dr * 365 / 12), last_payment: lastPayment,
-    days_since_payment: daysBetween(lastPayment || start, asof), settled: principal < 0.5 && due < 0.5,
+    days_since_payment: since, days_unpaid: clearMax && clearMax > ref ? Math.max(0, daysBetween(clearMax, asof)) : since,
+    interest_discount: r2(discount), interest_clear_to: clearMax, settled: principal < 0.5 && due < 0.5,
     yearly_rate: r2(+loan.rate * (loan.rate_unit === "month" ? 12 : 1)),
     interest_method: step ? loan.interest_type : "simple", carried: r2(carried),
   };
   return {summary, rows};
 }
 
-/** Interest a loan earned in each month (received or not). */
-function loanMonths(loan, payments, asof) {
-  const end = loan.status === "closed" && loan.closed_date ? minD(asof, d(loan.closed_date)) : asof, dr = dailyRate(+loan.rate, loan.rate_unit), months = {};
-  let cursor = d(loan.start_date), principal = +loan.principal;
-  if (periodOf(loan.interest_type)) {
-    const parts = []; loanLedger(loan, payments, asof, parts);
-    for (const [from, to, base] of parts) { let a = from; for (const b of monthsBetween(from, to)) { put(months, a, base * dr * daysBetween(a, b)); a = b; } }
-    return tidy(months);
-  }
-  for (const [day, after] of [...loanLedger(loan, payments, asof).rows.map(r => [d(r.date), r.principal_after]), [end, 0]]) {
-    for (const b of monthsBetween(cursor, day)) { put(months, cursor, principal * dr * daysBetween(cursor, b)); cursor = b; }
-    principal = after;
-  }
-  return tidy(months);
-}
+/** Interest a loan earned in each month (received or not), after discounts. */
+function loanMonths(loan, payments, asof) { const months = {}; loanLedger(loan, payments, asof, null, months); return tidy(months); }
 
 // ------------------------------------------------------------------ money taken from an investment
 const byEntry = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 :
@@ -547,10 +561,43 @@ class Store {
     const pd = d(data.date, "Payment date");
     if (pd < d(loan.start_date)) throw new ValidationError("Payment date is before the money was lent");
     const id = data.id || newId(), old = this.data.payments[id];
-    this._localEdit("payments", id, {loan_id: loan.id, date: pd, amount: num(data.amount, "Amount", 0.01, 1e11), kind: data.kind,
-      note: str(data.note), entered_at: (old && old.entered_at) || data.entered_at || nowUtc()});
+    const row = {loan_id: loan.id, date: pd, amount: num(data.amount, "Amount", 0.01, 1e11), kind: data.kind,
+      note: str(data.note), entered_at: (old && old.entered_at) || data.entered_at || nowUtc()};
+    if ("clear_to" in data) {  // an app or file that doesn't know it leaves it as it is
+      row.clear_to = clearTo(data.kind === "interest" ? data.clear_to : null, old && old.clear_to);
+      if (row.clear_to && row.clear_to < d(loan.start_date)) throw new ValidationError("Interest clear up to: that is before the money was lent");
+      if (row.clear_to && daysBetween(pd, row.clear_to) > 3660) throw new ValidationError("Interest clear up to: at most 10 years after the payment");
+    }
+    this._localEdit("payments", id, row);
     return id;
   }
+  /** What a payment would do, without saving it: interest owed just before it, the discount, what is owed after. */
+  previewPayment(data) {
+    const loan = this.getLoan(data.loan_id), pid = data.id || "__preview__", old = this.data.payments[pid];
+    const p = {id: pid, loan_id: loan.id, date: d(data.date, "Payment date"), amount: num(data.amount || 0, "Amount", 0, 1e11),
+      kind: PAY_KINDS.includes(data.kind) ? data.kind : "interest", clear_to: clearTo(data.clear_to, null), entered_at: (old && old.entered_at) || "9999"};
+    const rest = this.paymentsFor(loan.id).filter(x => x.id !== pid), on = p.clear_to && p.clear_to > p.date ? p.clear_to : p.date;
+    const row = day => loanLedger(Object.assign({}, loan, {status: "open"}), [...rest, p], day).rows.find(x => x.id === pid);
+    const r = row(p.date), later = row(on);  // on the day paid; and once the days it settles ahead have passed
+    return {due_before: r2(r.interest_due_after + r.to_interest + r.discount), discount: later.discount, due_after: r.interest_due_after};
+  }
+  /** Close or withdraw a deposit. With pay_back, LD/AD loans still owed on it are paid back from it that day. */
+  closeInvestment(data) {
+    const inv = this.getInvestment(data.id), day = d(data.closed_date, "Closed on");
+    if (day < inv.start_date) throw new ValidationError("That is before the investment started");
+    if (day > todayIso()) throw new ValidationError("The date can't be in the future");
+    const blank = v => v === null || v === undefined || v === "";
+    const row = {status: "closed", closed_date: day, closed_amount: blank(data.closed_amount) ? null : num(data.closed_amount, "Amount received", 0, 1e11)};
+    if (data.pay_back && data.pay_back !== "0") this._live("takings").filter(t => t.inv_id === inv.id).forEach(t => {
+      const backs = this._live("paybacks").filter(b => b.taking_id === t.id);
+      if (t.date > day || backs.some(b => b.mode === "all")) return;
+      const s = takingLedger(t, backs, day).summary;
+      if (!s.settled && s.total_due >= 0.01) this._localEdit("paybacks", newId(), {taking_id: t.id, inv_id: inv.id, date: day, amount: s.total_due, mode: "all",
+        note: "Paid from the closed FD", entered_at: nowUtc()});
+    });
+    this._localEdit("investments", inv.id, row);
+  }
+  reopenInvestment(id) { this.getInvestment(id); this._localEdit("investments", id, {status: "active", closed_date: null, closed_amount: null}); }
   deletePayment(id) { if (this.data.payments[id]) this._localEdit("payments", id, {deleted: 1}); }
   closeLoan(id, closedDate, note = "", force = false) {
     const loan = this.getLoan(id), cd = d(closedDate, "Close date");

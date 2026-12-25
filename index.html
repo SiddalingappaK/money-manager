@@ -860,6 +860,24 @@
   html[data-style="brutal"] :is(input, select, textarea, button, a, summary):focus-visible,
   html[data-style="brutal"] :is(input:not([type=checkbox]):not([type=radio]), select, textarea):focus { outline: 3px solid var(--accent); outline-offset: 2px; }
   /* THEMES:END */
+/* BUTTONS (not generated; after the themes so it wins in every theme). Five kinds, the same on every page:
+   primary = the one main action · alt = other actions · plain = neutral · end = closes or turns off (red outline, lock)
+   · danger = deletes (solid red, bin). Colour is never the only sign: end and danger also carry an icon. */
+html :is(button, .btn).alt { color: var(--accent-ink, var(--accent)) !important; background: color-mix(in srgb, var(--accent) 9%, var(--surface)) !important;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 65%, transparent) !important; box-shadow: none !important; }
+html :is(button, .btn).end { color: color-mix(in oklab, var(--critical) 68%, var(--ink)) !important; background: color-mix(in srgb, var(--critical) 7%, var(--surface)) !important;
+  border: 1.5px solid var(--critical) !important; box-shadow: none !important; }
+html :is(button, .btn).danger { color: #fff !important; background: #c62828 !important; border: 1.5px solid #c62828 !important; box-shadow: none !important; text-shadow: none !important; }
+html :is(button, .btn):is(.alt, .end, .danger):hover { filter: brightness(1.08); }
+html :is(button, .btn):is(.end, .danger)::before { content: ""; display: inline-block; flex: none; width: 14px; height: 14px; margin: -3px 7px 0 0; vertical-align: middle;
+  background: currentColor; -webkit-mask: var(--btn-ic) center / contain no-repeat; mask: var(--btn-ic) center / contain no-repeat; }
+html :is(button, .btn).danger { --btn-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3'/%3E%3C/svg%3E"); }
+html :is(button, .btn).end { --btn-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='11' width='14' height='10' rx='2'/%3E%3Cpath d='M8 11V8a4 4 0 0 1 8 0v3'/%3E%3C/svg%3E"); }
+html :is(button, .btn).sm { min-height: 32px; padding: 5px 11px; font-size: 13px; }
+html .dlgbtns > button, html .dlgbtns > a.btn { min-height: 40px; }
+html .acts > .btn, html .pair > .btn { min-height: 44px; }
+html .acts-end { margin-top: 10px; padding-top: 12px; border-top: 1px dashed var(--line-2); justify-content: space-between; }
+html .x, html .mc-x { min-width: 36px; min-height: 36px; }
 </style>
 </head>
 <body>

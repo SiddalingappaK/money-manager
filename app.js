@@ -16,11 +16,11 @@ const datesIn = s => String(s ?? "").replace(/\b(\d{4})-(\d\d)-(\d\d)\b/g, "$3-$
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.11.0";
+const APP_VERSION = "1.12.0";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
-  fl: {q: "", status: "open", who: new Set(), owner: "", middleman: "", tags: new Set(), overdue: false, overdueDays: 365, from: "", to: "", sort: "total_due"},
+  fl: {q: "", status: "open", who: new Set(), owner: "", middleman: "", tags: new Set(), overdue: false, overdueDays: 365, from: "", to: "", sort: "days_unpaid"},
   fi: {q: "", status: "active", owner: "", kind: "", inst: "", holder: "", tags: new Set(), within: "", sort: "maturity_date", by: "institution"},
   ex: null, exPersist: null, exSyncing: false, exError: "", exErrorCode: "", exLeft: 0,
   // Expenses: range and acct (top) drive totals, charts and list; kind (a tapped total), cat, min and q only filter the list.
@@ -478,7 +478,7 @@ function txSheet(id) {
       ${t.bal === null ? "" : `<p class="hint" style="margin:-4px 0 10px">${esc(markText(t))}</p>`}
       <div class="fields">${field("Correct it (₹)", inp("amount", "", 'inputmode="decimal" autocomplete="off" placeholder="e.g. 25,000.50"'), "full")}</div>
       <p class="hint" id="aftDiff">${esc(balHint)}</p>
-      ${mine ? `<div class="pair"><button value="unset" class="btn" formnovalidate>Remove the balance I set</button></div>` : ""}</div>` : ""}
+      ${mine ? `<div class="pair"><button value="unset" class="btn end" formnovalidate>Remove the balance I set</button></div>` : ""}</div>` : ""}
     ${bal ? "" : `<div class="sect"><div class="fields">${field("Category", sel("category", MM.EXP_CATEGORIES, t.category), "full")}</div>
       ${same > 1 ? `<p class="hint">Applies to all ${same} payments to this payee.</p>` : ""}
       <div class="pair">${t.ignored
@@ -650,7 +650,7 @@ function redrawExpenses() {
 }
 
 // ================================================================== LENDING
-const isOverdue = l => l.status === "open" && l.days_since_payment >= S.fl.overdueDays;
+const isOverdue = l => l.status === "open" && l.days_unpaid >= S.fl.overdueDays;
 const daysText = n => n === 365 ? "1 year" : `${n} days`;
 function filteredLoans(all) {
   const f = S.fl, q = f.q.trim().toLowerCase();
@@ -661,7 +661,7 @@ function filteredLoans(all) {
 }
 const LOAN_SORTS = {total_due: ["Biggest balance", (a, b) => b.total_due - a.total_due], interest_due: ["Most interest due", (a, b) => b.interest_due - a.interest_due],
   start_date: ["Recently lent", (a, b) => (a.start_date < b.start_date ? 1 : -1)], borrower: ["Name A–Z", (a, b) => a.borrower.localeCompare(b.borrower)],
-  days_since_payment: ["Longest without payment", (a, b) => b.days_since_payment - a.days_since_payment]};
+  days_unpaid: ["Longest without payment", (a, b) => b.days_unpaid - a.days_unpaid]};
 function renderLending() {
   const all = S.store.listLoans(asof()); MC.pruneWho(all, S.fl.who);
   const rows = filteredLoans(all).sort(LOAN_SORTS[S.fl.sort][1]), open = rows.filter(l => l.status === "open");
@@ -706,7 +706,7 @@ function renderLending() {
 function activeLoanFilters() { const f = S.fl; return [f.owner, f.middleman, f.from, f.to, f.overdue].filter(Boolean).length + f.tags.size; }  // borrowers show on their own button
 function loanCard(l) {
   const od = isOverdue(l);
-  const last = l.last_payment ? (l.days_since_payment <= 0 ? "paid today" : `paid ${l.days_since_payment}d ago`) : `no payment yet · ${l.days_since_payment}d`;
+  const last = (l.interest_clear_to && l.interest_clear_to >= asof() && l.status === "open" ? `clear up to ${d8(l.interest_clear_to)} · ` : "") + (l.last_payment ? (l.days_since_payment <= 0 ? "paid today" : `paid ${l.days_since_payment}d ago`) : `no payment yet · ${l.days_since_payment}d`);
   return `<button class="item" data-id="${esc(l.id)}"><i class="av" style="--a:${avColor(l.borrower)}">${esc(initials(l.borrower))}</i><div class="ib">
     <div class="row"><span class="t">${esc(l.borrower)}${lock(l)}</span><span class="big">${inr(l.total_due)}</span></div>
     <div class="row sub"><span>${l.middleman ? `via ${esc(l.middleman)}` : "direct"} · ${esc(moneyOf(l))}${waiting(l)}</span><span>to collect</span></div>
@@ -735,7 +735,7 @@ function loanFilterSheet(all) {
     <div class="full"><div class="sub" style="margin-bottom:6px">Tags (all selected must match)</div><div id="ftags">${uniq(all.flatMap(l => tagsOf(l.tags))).map(t => `<span class="tag${f.tags.has(t) ? " on" : ""}" data-t="${esc(t)}">${esc(t)}</span>`).join("") || `<span class="sub">No tags yet</span>`}</div></div>
     </div><div class="acts"><button value="clear" class="btn">Clear</button><button value="ok" class="btn primary grow">Show results</button></div>`,
     async (fd, act) => {
-      if (act === "clear") Object.assign(f, {owner: "", middleman: "", from: "", to: "", overdue: false, sort: "total_due"}), f.tags.clear();
+      if (act === "clear") Object.assign(f, {owner: "", middleman: "", from: "", to: "", overdue: false, sort: "days_unpaid"}), f.tags.clear();
       else Object.assign(f, {sort: fd.sort, owner: fd.owner, middleman: fd.middleman, from: fd.from, to: fd.to, overdue: !!fd.overdue, overdueDays: Math.max(1, +fd.days || 365)});
       closeSheet(); render();
     },
@@ -779,8 +779,8 @@ function loanDetail(id) {
   sheetNext = {table: "loans", id: l.id, label: `Loan to ${l.borrower}`, live: () => loanDetail(id)};
   const ledger = [`<div class="e"><div class="row"><span><span class="badge blue">Lent</span> ${d8(l.start_date)}</span><b>${inr(l.principal, 2)}</b></div></div>`]
     .concat(det.payments.map(p => `<div class="e"><div class="row"><span><span class="badge ${p.kind === "interest" ? "green" : p.kind === "repayment" ? "amber" : "blue"}">${KN[p.kind]}</span> ${d8(p.date)}</span>
-      <span><b>${inr(p.amount, 2)}</b><button class="x" data-del="${esc(p.id)}" type="button" aria-label="Delete entry">✕</button></span></div>
-      <div class="sub">${p.to_interest ? `→ interest ${inr(p.to_interest, 2)} ` : ""}${p.to_principal ? `→ principal ${inr(p.to_principal, 2)} ` : ""}· left: ${inr(p.principal_after)} + interest ${p.interest_due_after < -0.005 ? "−" + inr(-p.interest_due_after, 2) + " adv." : inr(p.interest_due_after, 2)}${p.note ? ` · ${esc(p.note)}` : ""}</div></div>`));
+      <span><b>${inr(p.amount, 2)}</b> <button class="btn sm" data-editpay="${esc(p.id)}" type="button" aria-label="Change or delete this entry">Edit</button></span></div>
+      <div class="sub">${MC.entryNote(p) ? `${MC.entryNote(p)} · ` : ""}${p.to_interest ? `→ interest ${inr(p.to_interest, 2)} ` : ""}${p.to_principal ? `→ principal ${inr(p.to_principal, 2)} ` : ""}· left: ${inr(p.principal_after)} + interest ${p.interest_due_after < -0.005 ? "−" + inr(-p.interest_due_after, 2) + " adv." : inr(p.interest_due_after, 2)}${p.note ? ` · ${esc(p.note)}` : ""}</div></div>`));
   openSheet(`<h2>${esc(l.borrower)}${lock(l)} ${closed ? `<span class="badge grey">Closed</span>` : `<span class="badge green">Open</span>`}</h2>
     <div class="hint"><b>${esc(moneyOf(l))}</b> · ${l.middleman ? `via <b>${esc(l.middleman)}</b> · ` : ""}${pct(l.rate)} per ${l.rate_unit} (${pct(l.yearly_rate)} a year), ${MC.loanWord(l)} · lent ${d8(l.start_date)}</div>
     ${metaLine(l)}
@@ -788,63 +788,85 @@ function loanDetail(id) {
       <div><small>Total to collect</small><b>${inr(l.total_due, 2)}</b></div><div><small>Interest due now</small><b class="due">${l.interest_due < 0 ? "−" + inr(-l.interest_due, 2) + " adv." : inr(l.interest_due, 2)}</b></div>
       <div><small>Principal outstanding</small><b>${inr(l.outstanding, 2)}</b></div><div><small>Interest received</small><b style="color:var(--good)">${inr(l.interest_paid, 2)}</b></div>
       <div><small>Total lent</small><b>${inr(l.lent, 2)}</b></div><div><small>Interest / month now</small><b>${inr(l.monthly_interest, 2)}</b></div>
-      ${l.carried ? `<div><small>Unpaid interest added</small><b>${inr(l.carried, 2)}</b></div>` : ""}</div>
-    ${closed ? "" : `<div class="acts" style="margin-top:0"><button value="interest" class="btn primary grow" formnovalidate>+ Interest received</button><button value="repayment" class="btn grow" formnovalidate>Money returned</button></div>`}
+      ${l.carried ? `<div><small>Unpaid interest added</small><b>${inr(l.carried, 2)}</b></div>` : ""}
+      ${l.interest_discount ? `<div><small>Discount given so far</small><b>${inr(l.interest_discount, 2)}</b></div>` : ""}${l.interest_clear_to ? `<div><small>Interest clear up to</small><b>${d8(l.interest_clear_to)}</b></div>` : ""}</div>
+    ${closed ? "" : `<div class="acts" style="margin-top:0"><button value="repayment" class="btn alt grow" formnovalidate>Money returned</button><button value="interest" class="btn primary grow" formnovalidate>+ Interest received</button></div>`}
     <h3 style="font-size:15px;margin:16px 0 4px">Entries</h3><div class="ledger">${ledger.join("")}</div>
     <p class="hint">Money returned pays interest due first; anything more reduces the principal.${MC.loanTypeNote(l)}</p>
     ${MC.loanPart(det)}
     <div class="err"></div>
-    <div class="acts">${closed ? `<button value="reopen" class="btn" formnovalidate>Reopen</button>` : `<button value="topup" class="btn" formnovalidate>Lend more</button><button value="close" class="btn" formnovalidate>Close loan</button>`}
+    <div class="acts">${closed ? `<button value="reopen" class="btn alt" formnovalidate>Reopen</button><button value="editclose" class="btn" formnovalidate>Edit closing</button>` : `<button value="topup" class="btn alt" formnovalidate>Lend more</button>`}
       <button value="edit" class="btn" formnovalidate>Edit</button>${familyOn() ? `<button value="history" class="btn" formnovalidate>History</button>` : ""}
-      <button value="statement" class="btn" formnovalidate>Statement</button><button value="delete" class="btn danger" formnovalidate>Delete</button>
-      <button value="cancel" class="btn grow" formnovalidate>Done</button></div>`,
+      <button value="statement" class="btn" formnovalidate>Statement</button><button value="cancel" class="btn grow" formnovalidate>Done</button></div>
+    <div class="acts acts-end"><button value="delete" class="btn danger" formnovalidate>Delete loan</button>${closed ? "" : `<button value="close" class="btn end" formnovalidate>Close loan</button>`}</div>`,
     async (fd, act) => {
       if (["interest", "repayment", "topup"].includes(act)) return paySheet(l, act);
       if (act === "edit") return loanSheet(l);
       if (act === "history") return historySheet(l.id, `History: ${l.borrower}`, () => loanDetail(l.id));
       if (act === "close") return closeLoanSheet(l);
+      if (act === "editclose") return closeLoanSheet(l, true);
       if (act === "reopen") { await commit(() => S.store.reopenLoan(l.id), "Reopened"); return loanDetail(l.id); }
       if (act === "statement") return shareCsv(`loan_${l.borrower.replace(/\W+/g, "_")}_${today()}.csv`,
-        ["Date", "Entry", "Amount", "To interest", "To principal", "Principal after", "Interest due after", "Note"],
-        [[l.start_date, "Lent", l.principal, "", "", l.principal, 0, l.notes]].concat(det.payments.map(p => [p.date, KN[p.kind], p.amount, p.to_interest, p.to_principal, p.principal_after, p.interest_due_after, p.note])));
+        ["Date", "Entry", "Amount", "To interest", "To principal", "Discount", "Interest clear up to", "Principal after", "Interest due after", "Note"],
+        [[l.start_date, "Lent", l.principal, "", "", "", "", l.principal, 0, l.notes]].concat(det.payments.map(p => [p.date, KN[p.kind], p.amount, p.to_interest, p.to_principal, p.discount, p.kind === "interest" ? p.clear_to || "" : "", p.principal_after, p.interest_due_after, p.note])));
       if (act === "delete") { if (!confirm(`Delete the loan to ${l.borrower} and its ${det.payments.length} entries?${familyOn() ? " They are archived in the family history." : ""}`)) return;
         await commit(() => S.store.deleteRow("loans", l.id), "Loan deleted"); return closeSheet(); }
     },
-    f => { MC.wireLoanPart(f, det, () => loanDetail(l.id)); f.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
-      if (!confirm("Delete this entry? Balances will be recalculated.")) return;
-      await commit(() => S.store.deletePayment(b.dataset.del), "Entry deleted"); loanDetail(l.id); }); });
+    f => { MC.wireLoanPart(f, det, () => loanDetail(l.id)); f.querySelectorAll("[data-editpay]").forEach(b => b.onclick = () => paySheet(l, null, det.payments.find(p => p.id === b.dataset.editpay))); });
 }
-function paySheet(l, kind) {
-  const title = {interest: "Interest received", repayment: "Money returned", topup: "Lend more money"}[kind];
+function paySheet(l, kind, p = null) {
+  kind = p ? p.kind : kind;
+  const title = p ? "Edit entry" : {interest: "Interest received", repayment: "Money returned", topup: "Lend more money"}[kind];
   const help = {interest: `Interest due now: <b>${inr(Math.max(0, l.interest_due), 2)}</b>. More than that is kept as advance.`,
     repayment: `Pays interest due (${inr(Math.max(0, l.interest_due), 2)}) first, then principal (${inr(l.outstanding, 2)}). Full settlement today: <b>${inr(l.total_due, 2)}</b>.`,
     topup: `Adds to the principal from this date at ${pct(l.rate)} per ${l.rate_unit}.`}[kind];
+  const v = p ? {date: p.date, amount: p.amount, note: p.note || "", clear_to: p.kind === "interest" ? p.clear_to || "" : ""}
+    : {date: today(), amount: kind === "interest" ? Math.max(0, l.interest_due).toFixed(2) : "", note: "", clear_to: ""};
   sheetNext = {table: "loans", id: l.id, label: `Loan to ${l.borrower}`};
-  openSheet(`<h2>${title}</h2><div class="hint">${esc(l.borrower)} · ${help}</div><div class="fields">
-    ${field("Amount (₹)", inp("amount", kind === "interest" ? Math.max(0, l.interest_due).toFixed(2) : "", 'required inputmode="decimal"'))}
-    ${field("Date", inp("date", today(), `type="date" required min="${l.start_date}"`))}
-    ${field("Note", inp("note", "", 'placeholder="cash / UPI / via middleman"'), "full")}
-    ${kind === "repayment" ? `<div class="full"><button value="full" class="btn sm" formnovalidate>Fill full settlement</button></div>` : ""}
-    </div><div class="err"></div><div class="acts"><button value="back" class="btn" formnovalidate>Back</button><button value="save" class="btn primary grow">Save</button></div>`,
+  openSheet(`<h2>${title}</h2><div class="hint">${esc(l.borrower)} · ${p ? "Saving works the loan out again from this entry on." : help}</div><div class="fields">
+    ${field("Type", sel("kind", [["interest", "Interest received"], ["repayment", "Money returned"], ["topup", "Lend more"]], kind), "full")}
+    ${field("Amount (₹)", inp("amount", v.amount, 'required inputmode="decimal"'))}
+    ${field("Date paid", inp("date", v.date, `type="date" required min="${l.start_date}"`))}
+    ${field("Note", inp("note", v.note, 'placeholder="cash / UPI / via middleman"'), "full")}
+    <div class="full" data-disc><label class="check"><input type="checkbox" name="disc" ${v.clear_to ? "checked" : ""}> Give a discount: interest is clear up to a date</label>
+      <div class="fields" data-discbox style="margin-top:10px">${field("Interest clear up to", inp("clear_to", v.clear_to, `type="date" min="${l.start_date}"`), "full")}<div class="full hint" data-discout aria-live="polite"></div></div></div>
+    ${kind === "repayment" && !p ? `<div class="full"><button value="full" class="btn sm" formnovalidate>Fill full settlement</button></div>` : ""}
+    </div><div class="err"></div><div class="acts">${p ? `<button value="delete" class="btn danger" formnovalidate>Delete</button>` : ""}<button value="back" class="btn" formnovalidate>Back</button><button value="save" class="btn primary grow">Save</button></div>`,
     async (fd, act) => {
       if (act === "back") return loanDetail(l.id);
       if (act === "full") { $("sheetForm").elements.amount.value = l.total_due.toFixed(2); return; }
-      await commit(() => S.store.addPayment({loan_id: l.id, kind, date: fd.date, amount: fd.amount, note: fd.note}), `${title} saved`);
+      if (act === "delete") { if (!confirm("Delete this entry? The loan is worked out again without it.")) return;
+        await commit(() => S.store.deletePayment(p.id), "Entry deleted"); return loanDetail(l.id); }
+      const disc = fd.kind === "interest" && fd.disc;
+      if (disc && !fd.clear_to) throw new Error("Choose the date interest is clear up to");
+      await commit(() => S.store.addPayment({id: p?.id, loan_id: l.id, kind: fd.kind, date: fd.date, amount: fd.amount, note: fd.note, clear_to: disc ? fd.clear_to : ""}), p ? "Saved" : `${title} saved`);
       const fresh = S.store.loanDetail(l.id, asof()).loan;
-      if (fresh.status === "open" && fresh.settled && confirm(`${l.borrower} has paid everything back. Close this loan?`))
+      if (!p && fresh.status === "open" && fresh.settled && confirm(`${l.borrower} has paid everything back. Close this loan?`))
         await commit(() => S.store.closeLoan(l.id, fd.date, "Fully repaid"), "Loan closed");
       loanDetail(l.id);
+    },
+    f => {
+      const el = f.elements, wrap = f.querySelector("[data-disc]"), box = f.querySelector("[data-discbox]"), out = f.querySelector("[data-discout]");
+      const upd = () => {
+        const on = el.kind.value === "interest"; wrap.style.display = on ? "" : "none"; box.style.display = on && el.disc.checked ? "grid" : "none";
+        if (!on || !el.disc.checked) return;
+        if (!el.clear_to.value) el.clear_to.value = el.date.value;
+        const q = {id: p?.id, loan_id: l.id, kind: "interest", date: el.date.value, amount: String(el.amount.value).replace(/,/g, "") || 0, clear_to: el.clear_to.value};
+        try { out.innerHTML = MC.discountText(S.store.previewPayment(q), q.date, q.clear_to, +q.amount); } catch (e) { out.textContent = e.message; }
+      };
+      f.addEventListener("change", upd); el.amount.addEventListener("input", upd); upd();
     });
 }
-function closeLoanSheet(l) {
+/** Close a loan, or (edit) change the day and note of a loan already closed. */
+function closeLoanSheet(l, edit = false) {
   sheetNext = {table: "loans", id: l.id, label: `Loan to ${l.borrower}`};
-  openSheet(`<h2>Close loan: ${esc(l.borrower)}</h2>
-    <p class="hint">${l.settled ? "Everything has been paid back." : `Still to collect: <b>${inr(l.total_due, 2)}</b>. Record the final repayment first, or tick “close anyway” if the rest was settled or waived.`}</p>
-    <div class="fields">${field("Close date", inp("date", today(), `type="date" required min="${l.start_date}"`))}${field("Note", inp("note", "", 'placeholder="fully repaid / waived"'))}
-    ${l.settled ? "" : `<label class="check full"><input type="checkbox" name="force"> Close anyway (settled outside / waived)</label>`}</div>
-    <div class="err"></div><div class="acts"><button value="back" class="btn" formnovalidate>Back</button><button value="save" class="btn primary grow">Close loan</button></div>`,
+  openSheet(`<h2>${edit ? "Edit closing" : "Close loan"}: ${esc(l.borrower)}</h2>
+    <p class="hint">${edit ? "Interest stops on the close date. Changing it works the loan out again." : l.settled ? "Everything has been paid back." : `Still to collect: <b>${inr(l.total_due, 2)}</b>. Record the final repayment first, or tick “close anyway” if the rest was settled or waived.`}</p>
+    <div class="fields">${field("Close date", inp("date", edit ? l.closed_date : today(), `type="date" required min="${l.start_date}"`))}${field("Note", inp("note", edit ? l.close_note || "" : "", 'placeholder="fully repaid / waived"'))}
+    ${l.settled || edit ? "" : `<label class="check full"><input type="checkbox" name="force"> Close anyway (settled outside / waived)</label>`}</div>
+    <div class="err"></div><div class="acts"><button value="back" class="btn" formnovalidate>Back</button><button value="save" class="btn ${edit ? "primary" : "danger"} grow">${edit ? "Save" : "Close loan"}</button></div>`,
     async (fd, act) => { if (act === "back") return loanDetail(l.id);
-      await commit(() => S.store.closeLoan(l.id, fd.date, fd.note, !!fd.force), "Loan closed"); loanDetail(l.id); });
+      await commit(() => S.store.closeLoan(l.id, fd.date, fd.note, edit || !!fd.force), edit ? "Saved" : "Loan closed"); loanDetail(l.id); });
 }
 
 // ================================================================== INVESTMENTS
@@ -949,10 +971,10 @@ function invSheet(i = null, prefill = {}) {
     async (fd, act) => {
       if (act === "back") return back();
       if (act === "history") return historySheet(i.id, `History: ${i.name}`, back);
-      if (act === "delete") { if (!confirm(`Delete "${i.name}"${i.taken_count ? ", the money taken from it and its links" : ""}?${familyOn() ? " It is archived in the family history." : ""}`)) return; await commit(() => S.store.deleteRow("investments", i.id), "Deleted"); return closeSheet(); }
+      if (act === "delete") { if (!confirm(`Delete "${i.name}"${i.taken_count ? ", its LD/AD loans and their links" : ""}?${familyOn() ? " It is archived in the family history." : ""}`)) return; await commit(() => S.store.deleteRow("investments", i.id), "Deleted"); return closeSheet(); }
       const data = Object.assign({}, fd, {id: i?.id, status: fd.closed ? "closed" : "active", private: fd.private ? 1 : 0});
       delete data.take_rate; delete data.take_compounding; Object.assign(data, MC.takeData(i, fd));
-      await commit(() => S.store.saveInvestment(data), data.take_apply.length ? "Saved. Money taken was recalculated" : i ? "Saved" : "Investment added");
+      await commit(() => S.store.saveInvestment(data), data.take_apply.length ? "Saved. LD/AD loans were recalculated" : i ? "Saved" : "Investment added");
       i ? back() : closeSheet();
     },
     f => { const upd = () => {
@@ -967,7 +989,7 @@ function invSheet(i = null, prefill = {}) {
 }
 
 // ================================================================== HISTORY
-const FIELD_NAME = {fd_number: "FD number", auto_renew: "at maturity", renewals: "renewal corrections", take_rate: "rate for money taken", take_compounding: "interest on money taken", mode: "paid back", principal: "amount", rate_unit: "rate per", interest_type: "interest type", start_date: "start", maturity_date: "maturity", due_date: "due date", closed_date: "closed on",
+const FIELD_NAME = {fd_number: "FD number", auto_renew: "at maturity", renewals: "renewal corrections", take_rate: "rate for LD/AD loans", take_compounding: "interest on LD/AD loans", mode: "paid back", principal: "amount", rate_unit: "rate per", interest_type: "interest type", start_date: "start", maturity_date: "maturity", due_date: "due date", closed_date: "closed on",
   closed_amount: "amount received", close_note: "closing note", only_me: "only me"};
 function fmtChanges(ch) {
   const empty = x => x === null || x === undefined || x === "" || x === 0 || x === "0" || x === false;
@@ -1020,7 +1042,7 @@ function renderFamily() {
         ${m.role === "admin" ? `<span class="badge">manager</span>` : ""}${m.active ? "" : `<span class="badge grey">disabled</span>`}</span>${iManage ? `<span style="display:flex;gap:6px;flex:none;white-space:nowrap">${m.id !== c.family_member_id ? `<button class="btn sm" data-mset="${esc(m.id)}" data-on="${m.active ? 0 : 1}">${m.active ? "Disable" : "Enable"}</button>` : ""}
         <button class="btn sm" data-mreset="${esc(m.id)}" data-name="${esc(m.name)}">New code</button></span>` : ""}</div>`).join("")}
       ${iManage ? `<form id="af" class="bar" style="margin-top:12px"><input name="name" placeholder="New member's name" required autocomplete="off"><button class="btn" type="submit">Add</button></form>` : ""}</div>
-    <button class="btn danger" id="fd" style="width:100%">Disconnect this phone</button>`;
+    <button class="btn end" id="fd" style="width:100%">Disconnect this phone</button>`;
   $("fs").onclick = async () => { await syncNow(); render(); toast(S.error ? "⚠ " + S.error : "Synced"); };
   $("fa").onclick = () => historySheet("", "Recent family activity");
   if ($("fc")) $("fc").onclick = () => { S.conflicts = []; render(); };
@@ -1073,7 +1095,7 @@ const MC = MMConnect({esc, inr, pct, d8, field, inp, sel, dl, tagsOf, uniq, toas
   editInv: i => invSheet(i), openLoan: loanDetail, newLoan: (prefill, after) => loanSheet(null, prefill, after),
   api: {taking: d => commit(() => S.store.saveTaking(d)), payback: d => commit(() => S.store.savePayback(d)), link: d => commit(() => S.store.saveLink(d)),
     del: (table, id) => commit(() => S.store.deleteEntry(table, id)), renew: (id, renew) => commit(() => S.store.setRenew(id, renew)),
-    renewal: d => commit(() => S.store.saveRenewal(d))}});
+    renewal: d => commit(() => S.store.saveRenewal(d)), closeInv: d => commit(() => S.store.closeInvestment(d)), reopenInv: id => commit(() => S.store.reopenInvestment(id))}});
 addEventListener("resize", () => { clearTimeout(render.h); if (S.view === "summary" && !$("sheet").open) render.h = setTimeout(() => { if (S.view === "summary") render(); }, 250); });
 
 // ================================================================== MORE (settings, backup, lock)
@@ -1093,14 +1115,14 @@ function renderMore() {
         <form id="xsf"><div class="fields">${field("Bank alert senders (comma separated)", inp("senders", (xs.senders || []).join(", ")), "full")}
           ${field("Family names (payments to them = family transfers)", inp("family", (xs.family_keywords || []).join(", "), 'placeholder="e.g. surname"'), "full")}
           ${field("“Large payment” above (₹)", inp("thr", xs.large_threshold, 'inputmode="numeric"'), "full")}</div>
-          <div class="err" id="xsErr"></div><div class="acts"><button class="btn primary">Save</button><button type="button" class="btn danger" id="xUnlink">Unlink this phone</button></div></form>`
+          <div class="err" id="xsErr"></div><div class="acts"><button class="btn primary">Save</button><button type="button" class="btn end" id="xUnlink">Unlink this phone</button></div></form>`
       : `<p class="hint">Not linked. Open the Expenses tab to link your private "My expenses" sheet.</p>`}</div>
     ${familyOn() ? "" : `<div class="card"><b>Your name</b><p class="hint">Shown as "who added" on entries. When you connect to the family sheet, your member name is used.</p>
       <form id="nf" class="bar"><input name="n" value="${esc(c.my_name || "")}" placeholder="Your name"><button class="btn">Save</button></form></div>`}
     <div class="card"><b>Values as of</b><p class="hint">See balances and FD values on any date (default: today).</p>
       <div class="bar"><input type="date" id="asofI" value="${esc(S.asof || today())}"><button class="btn" id="asofR">Today</button></div></div>
     <div class="card"><b>App lock</b><p class="hint">${c.lock ? "On: a PIN is needed to open the app." : "Off. Set a PIN so others can't open your money details."}</p>
-      <div class="acts" style="margin-top:0">${c.lock ? `<button class="btn" id="lkOff">Turn off</button><button class="btn" id="lkChange">Change PIN</button>${c.lock.cred ? "" : `<button class="btn" id="lkBio">Add fingerprint / Face ID</button>`}`
+      <div class="acts" style="margin-top:0">${c.lock ? `<button class="btn end" id="lkOff">Turn off</button><button class="btn" id="lkChange">Change PIN</button>${c.lock.cred ? "" : `<button class="btn" id="lkBio">Add fingerprint / Face ID</button>`}`
         : `<button class="btn primary" id="lkOn">Set a PIN</button>`}</div></div>
     <div class="card"><b>Export &amp; backup</b><p class="hint">CSV files open in Excel or Sheets. A backup holds all Investments &amp; Lending (same file as the laptop's Backup button).</p>
       <div class="acts" style="margin-top:0"><button class="btn" id="exL">Loans CSV</button><button class="btn" id="exI">Investments CSV</button><button class="btn" id="bk">Backup</button><button class="btn" id="rs">Restore…</button></div></div>
@@ -1155,7 +1177,7 @@ function shareCsv(name, headers, rows) {
   return shareFile(name, "﻿" + [headers, ...rows].map(r => r.map(x => q(/^\d{4}-\d\d-\d\d$/.test(x) ? dmy(x) : x)).join(",")).join("\r\n"), "text/csv");
 }
 function restoreFlow() {
-  openSheet(`<h2>Restore from backup</h2><p class="hint">Loads a file made with the <b>Backup</b> button here or on the laptop: investments, money taken from them, loans and all payments.</p>
+  openSheet(`<h2>Restore from backup</h2><p class="hint">Loads a file made with the <b>Backup</b> button here or on the laptop: investments, LD/AD loans on them, loans and all payments.</p>
     ${MC.restoreChoice()}<div class="err" role="alert"></div><div class="acts"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn primary grow">Choose file…</button></div>`,
     async fd => {  // not waiting for the file: closing the file picker without choosing must leave the buttons usable
       const i = Object.assign(document.createElement("input"), {type: "file", accept: ".json,application/json"}), err = $("sheetForm").querySelector(".err");
