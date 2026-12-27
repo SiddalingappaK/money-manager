@@ -2,7 +2,7 @@
   "name": "Money Manager",
   "short_name": "Money",
   "description": "Your private expenses from bank emails, plus family investments and lending through your own Google Sheets",
-  "start_url": "./index.html#lending",
+  "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",

@@ -16,7 +16,7 @@ const datesIn = s => String(s ?? "").replace(/\b(\d{4})-(\d\d)-(\d\d)\b/g, "$3-$
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.14.0";
+const APP_VERSION = "1.14.1";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -1276,8 +1276,11 @@ async function start() {
   try { exState = await S.exPersist.load(); } catch (e) { console.warn("storage", e); }
   S.ex = new MM.ExpenseStore(exState, S.exPersist.save);
   if (!navigator.storage?.persisted || !(await navigator.storage.persisted())) navigator.storage?.persist?.().catch(() => {});
-  const h = location.hash.slice(1);
+  // Home-screen icons keep the address they were added with (older ones say "#lending"), so a fresh open ignores it. A reload stays on its page.
+  let h = location.hash.slice(1);
+  try { if (!sessionStorage.getItem("mm_open")) h = ""; sessionStorage.setItem("mm_open", "1"); } catch (e) { h = ""; }
   S.view = TITLES[h] ? h : S.ex.linked() ? "expenses" : (S.store.listLoans().length || !S.store.listInvestments().length ? "lending" : "investments");
+  history.replaceState(null, "", "#" + S.view);
   render();
   addEventListener("hashchange", () => { const v = location.hash.slice(1); if (TITLES[v] && v !== S.view) go(v); });
   if (S.store.cfg.lock) showLock();
