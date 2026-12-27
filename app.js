@@ -16,7 +16,7 @@ const datesIn = s => String(s ?? "").replace(/\b(\d{4})-(\d\d)-(\d\d)\b/g, "$3-$
 const today = MM.todayIso;
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y));
 const tagsOf = s => (s || "").split(",").map(t => t.trim()).filter(Boolean);
-const APP_VERSION = "1.13.0";
+const APP_VERSION = "1.14.0";
 
 const S = {
   store: null, persist: null, view: "lending", asof: "", client: null, syncing: false, error: "", errorCode: "", conflicts: [],
@@ -148,16 +148,17 @@ function donut(el, items, centerLabel) {
     <div class="dleg" style="flex:1;min-width:0">${items.map(i => `<div><i class="sw" style="background:${i.color}"></i><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(i.label)}</span><span class="v">${(100 * i.value / tot).toFixed(0)}%</span></div>`).join("")}</div></div>`;
 }
 function columns(el, items, color, label) {
+  MMFit(el, () => columns(el, items, color, label));
   if (!items.some(i => i.value)) { el.innerHTML = `<div class="sub">Nothing to show yet.</div>`; return; }
-  const W = Math.max(280, el.clientWidth || 320), H = 170, L = 40, R = 4, T = 8, B = 22, ph = H - T - B, max = Math.max(...items.map(i => i.value), 1);
-  const step = niceStep(max), top = Math.ceil(max / step) * step, bw = (W - L - R) / items.length, barW = Math.min(26, bw * 0.66), y = v => T + ph * (1 - v / top);
+  const W = Math.max(200, el.clientWidth || 320), H = 170, L = 40, R = 4, T = 8, B = 22, ph = H - T - B, max = Math.max(...items.map(i => i.value), 1);
+  const step = niceStep(max), top = Math.ceil(max / step) * step, bw = (W - L - R) / items.length, barW = Math.min(26, bw * 0.66), every = Math.ceil(22 / bw), y = v => T + ph * (1 - v / top);
   const gid = "g" + Math.random().toString(36).slice(2, 8);
   let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(label)}"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
     <stop offset="0" style="stop-color:${color}"/><stop offset="1" style="stop-color:${color};stop-opacity:.55"/></linearGradient></defs>`;
   for (let v = 0; v <= top + 1e-6; v += step) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/><text x="${L - 5}" y="${y(v) + 4}" text-anchor="end">${short(v)}</text>`;
   items.forEach((it, i) => { const x = L + i * bw + (bw - barW) / 2, h = y(0) - y(it.value), rr = Math.min(4, h);
     if (h > 0) s += `<path d="M${x},${y(0)} V${y(it.value) + rr} Q${x},${y(it.value)} ${x + rr},${y(it.value)} H${x + barW - rr} Q${x + barW},${y(it.value)} ${x + barW},${y(it.value) + rr} V${y(0)} Z" fill="url(#${gid})" class="bc"><title>${esc(it.title || it.label)}: ${inr(it.value)}</title></path>`;
-    if (items.length <= 12) s += `<text x="${L + i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(it.label)}</text>`; });
+    if (i % every === 0) s += `<text x="${L + i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(it.label)}</text>`; });
   el.innerHTML = s + `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/></svg>`;
 }
 // A tile with a 5th item (k) can be tapped: it then carries data-k, and "pick" when it is the chosen one.
@@ -167,7 +168,7 @@ const kpis = (list, pick = "") => `<div class="kpis">${list.map(([l, v, s, c, k]
 // ------------------------------------------------------------------ navigation
 const TITLES = {expenses: "Expenses", lending: "Lending", investments: "Investments", summary: "Summary", more: "More", family: "Family"};
 function go(v) { S.view = v; history.replaceState(null, "", "#" + v); window.scrollTo(0, 0); render(); }
-$("tabs").onclick = e => { const b = e.target.closest("button"); if (b) go(b.dataset.v); };
+$("tabs").onclick = e => { const b = e.target.closest("button"); if (b?.dataset.v) go(b.dataset.v); };
 $("fab").onclick = () => S.view === "investments" ? invSheet() : loanSheet();
 function render() {
   if (!S.store) return;
@@ -186,9 +187,10 @@ const CAT_COLOR = Object.fromEntries(CAT_SLOTS.map((c, i) => [c, `--cat-${i + 1}
 const catColor = c => `var(${CAT_COLOR[c] || "--cat-15"})`;
 // Spending over time: one bar per day/week/month, stacked by category in the category colours.
 function stackedCols(el, items, label) {
+  MMFit(el, () => stackedCols(el, items, label));
   if (!items.some(i => i.total)) { el.innerHTML = `<div class="sub">Nothing to show yet.</div>`; return; }
-  const W = Math.max(280, el.clientWidth || 320), H = 170, L = 40, R = 4, T = 8, B = 22, ph = H - T - B, max = Math.max(...items.map(i => i.total), 1);
-  const step = niceStep(max), top = Math.ceil(max / step) * step, bw = (W - L - R) / items.length, barW = Math.max(3, Math.min(26, bw * 0.66)), y = v => T + ph * (1 - v / top);
+  const W = Math.max(200, el.clientWidth || 320), H = 170, L = 40, R = 4, T = 8, B = 22, ph = H - T - B, max = Math.max(...items.map(i => i.total), 1);
+  const step = niceStep(max), top = Math.ceil(max / step) * step, bw = (W - L - R) / items.length, barW = Math.max(3, Math.min(26, bw * 0.66)), every = Math.ceil(22 / bw), y = v => T + ph * (1 - v / top);
   const gid = "s" + Math.random().toString(36).slice(2, 8);
   let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(label)}"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="1" y2="0">
     <stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".45"/></linearGradient></defs>`;
@@ -204,7 +206,7 @@ function stackedCols(el, items, label) {
       base += v;
     });
     if (base > 0) s += `<path class="sheen" d="${cap(x, y(0), y(base), Math.min(4, y(0) - y(base), barW / 2))}" fill="url(#${gid})"><title>${esc(it.title)}: ${inr(base)}</title></path>`;
-    if (items.length <= 12) s += `<text x="${L + i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(it.label)}</text>`;
+    if (i % every === 0) s += `<text x="${L + i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(it.label)}</text>`;
   });
   el.innerHTML = s + `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/></svg>`;
 }
@@ -1097,7 +1099,6 @@ const MC = MMConnect({esc, inr, pct, d8, field, inp, sel, dl, tagsOf, uniq, toas
   api: {taking: d => commit(() => S.store.saveTaking(d)), payback: d => commit(() => S.store.savePayback(d)), link: d => commit(() => S.store.saveLink(d)),
     del: (table, id) => commit(() => S.store.deleteEntry(table, id)), renew: (id, renew) => commit(() => S.store.setRenew(id, renew)),
     renewal: d => commit(() => S.store.saveRenewal(d)), closeInv: d => commit(() => S.store.closeInvestment(d)), reopenInv: id => commit(() => S.store.reopenInvestment(id))}});
-addEventListener("resize", () => { clearTimeout(render.h); if (S.view === "summary" && !$("sheet").open) render.h = setTimeout(() => { if (S.view === "summary") render(); }, 250); });
 
 // ================================================================== MORE (settings, backup, lock)
 function renderMore() {
@@ -1111,6 +1112,7 @@ function renderMore() {
       <div id="thmPick">${window.MMTheme ? MMTheme.pickerHtml() : ""}</div>
       <p class="hint" style="margin-top:14px">Light or dark: Automatic follows your phone's setting.</p>
       <div class="seg" id="thSeg" style="margin:0">${[["auto", "Automatic"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button type="button" data-v="${v}" class="${th === v ? "on" : ""}">${l}</button>`).join("")}</div></div>
+    <div class="card"><b>Display</b>${window.MMDisplay ? MMDisplay.html("btn sm") : ""}</div>
     <div class="card"><b>Expenses (private)</b>${S.ex.linked()
       ? `<p class="hint">Linked to your own "My expenses" sheet · ${Object.keys(S.ex.tx).length} transactions. Settings below apply on all your devices.</p>
         <form id="xsf"><div class="fields">${field("Bank alert senders (comma separated)", inp("senders", (xs.senders || []).join(", ")), "full")}

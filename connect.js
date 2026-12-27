@@ -72,11 +72,12 @@ const CSS = `
 .mc-of{display:grid;gap:5px;margin:4px 0 0;padding:9px 12px;border-radius:12px;background:color-mix(in srgb,var(--ink) 5%,transparent);font-size:13.5px}.mc-of div{display:flex;justify-content:space-between;gap:12px;color:var(--ink-2)}.mc-of b{color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
 .mc-flow{margin:10px 0 4px}.mc-flow svg{display:block;width:100%;height:auto}.mc-flow text{font-size:12.5px;fill:var(--ink)}.mc-flow .v{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums}
 .mc-who{display:block;padding:11px 0;border-bottom:1px solid var(--line-2)}.mc-who .l{display:flex;justify-content:space-between;gap:12px}.mc-who .l span{min-width:0;overflow-wrap:anywhere;font-weight:650}.mc-who .l b{font-variant-numeric:tabular-nums;white-space:nowrap}
-@media(min-width:900px){.mc-tr{grid-template-columns:190px minmax(0,1fr) 128px 118px 132px;gap:4px 18px}.mc-tr .nm,.mc-tr .br,.mc-tr .c.p,.mc-tr .c.i,.mc-tr .t{order:0}.mc-tr .br{grid-column:auto;margin:0}.mc-tr .c{text-align:right}.mc-tr .c small{display:none}
+@container mcsum (min-width:780px){.mc-tr{grid-template-columns:190px minmax(0,1fr) 128px 118px 132px;gap:4px 18px}.mc-tr .nm,.mc-tr .br,.mc-tr .c.p,.mc-tr .c.i,.mc-tr .t{order:0}.mc-tr .br{grid-column:auto;margin:0}.mc-tr .c{text-align:right}.mc-tr .c small{display:none}
 .mc-tr.hd{display:grid;padding:4px 0 8px;font-size:12.5px;font-weight:600;color:var(--ink-2);text-align:right}.mc-tr.hd+.mc-tr{border-top:1px solid var(--line-2)}.mc-tr.sum .br{display:block}.mc-tr .of{grid-column:2/4}.mc-of{margin-right:-12px}.mc-br2{height:22px}.mc-br2.s{height:10px}}
-@media(min-width:760px){.mc-eq{grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.mc-eq div{display:block}.mc-eq b{display:block;font-size:17px;margin-top:2px}}
+@container mcsum (min-width:680px){.mc-eq{grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.mc-eq div{display:block}.mc-eq b{display:block;font-size:17px;margin-top:2px}}
 /* Wide: two independent columns, so a short card never leaves a hole beside a tall one. Narrow: one column, in reading order. */
-@media(min-width:1100px){.mc-page{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}.mc-page>.w{grid-column:1/-1}.mc-col{display:flex;flex-direction:column;gap:14px;min-width:0}}
+:has(>.mc-page){container:mcsum/inline-size}
+@container mcsum (min-width:800px){.mc-page{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}.mc-page>.w{grid-column:1/-1}.mc-col{display:flex;flex-direction:column;gap:14px;min-width:0}}
 `;
 
 /* ------------------------------------------------------------------ dates: always DD-MM-YYYY
@@ -141,6 +142,87 @@ html .dmy>input.dmy-n{position:absolute!important;inset:0 0 0 auto!important;wid
   }
   if (document.body) start(); else document.addEventListener("DOMContentLoaded", start);
   root.MMDates = {parse, toDmy};
+})();
+
+/* ------------------------------------------------------------------ Display: page width and size, the same in both apps
+ * Width = how wide the page is on the screen (px, or "full"). Size = text, rows and buttons together (percent).
+ * Kept on this device only. The CSS reads --page-w and --ui-z (themes_build.py). */
+(function () {
+  const R = document.documentElement, MIN_W = 1100, DEF_W = 1800, SIZES = [80, 90, 100, 110, 120, 130], PRE = [[1100, "Narrow"], [1400, "Medium"], [1800, "Wide"]];
+  const get = k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, put = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { /* this visit only */ } };
+  let w = get("mm_width"), z = +get("mm_size");
+  w = w === "full" ? w : +w >= MIN_W ? +w : DEF_W; if (!SIZES.includes(z)) z = 100;
+  const laptop = () => !!document.querySelector(".topnav");
+  /** The least room a page needs at 100%: sizes that would leave less are not offered. */
+  const need = () => laptop() ? innerWidth >= 1180 ? 1040 : innerWidth >= 760 ? 760 : 340 : innerWidth >= 960 ? 900 : 340;
+  const top = () => SIZES.filter(s => s <= 100 || innerWidth * 100 / s >= need()).pop();
+  const size = () => Math.min(z, top()) / 100;
+  /** Where the page starts, and how much room it has. 0 = no side bar: the page simply fills the window. */
+  const left = () => (laptop() ? innerWidth >= 1180 && 256 : innerWidth >= 960 && 248) * size();
+  const room = () => left() ? R.clientWidth - left() : 0;
+  const width = () => w === "full" || w >= room() ? room() : w;
+  let edge;
+  function update() {
+    const max = Math.round(room()), now = Math.round(width()), wide = max > MIN_W + 60, full = now >= max, s = Math.round(size() * 100);
+    document.querySelectorAll(".dsp").forEach(d => {
+      const q = x => d.querySelector(x), rg = q("input");
+      q(".dsp-w").classList.toggle("hidden", !wide); q(".dsp-n").classList.toggle("hidden", wide || !left());
+      rg.max = max; rg.value = now; rg.setAttribute("aria-valuetext", full ? "Full width" : `${now} pixels`);
+      q(".dsp-wo").textContent = full ? "Full width" : `${now} px`; q(".dsp-so").textContent = s + "%";
+      d.querySelectorAll("[data-w]").forEach(b => { const v = b.dataset.w; b.classList.toggle("hidden", v !== "full" && +v >= max); const on = v === "full" ? full : !full && now === +v; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+      q('[data-s="-1"]').disabled = s <= SIZES[0]; q('[data-s="1"]').disabled = s >= top();
+    });
+    if (edge) { edge.classList.toggle("hidden", !wide); edge.style.left = `${(left() + now - 12) / size()}px`; }
+  }
+  function apply() {
+    R.style.setProperty("--page-w", w === "full" ? "99999px" : w + "px"); R.style.setProperty("--ui-z", size());
+    R.toggleAttribute("data-short", innerHeight / size() < 600);
+    update(); refitAll();
+  }
+  const setW = v => { const m = room(); w = v === "full" || v >= m - 8 ? "full" : Math.max(MIN_W, Math.round(v / 10) * 10); put("mm_width", w); apply(); };
+  const setZ = d => { const i = SIZES.indexOf(Math.round(size() * 100)) + d; if (SIZES[i] && SIZES[i] <= top()) { z = SIZES[i]; put("mm_size", z); apply(); } };
+  const reset = () => { w = DEF_W; z = 100; put("mm_width", null); put("mm_size", null); apply(); };
+  /** The controls. `cls`: the app's own small-button class. */
+  const html = (cls = "sm") => { setTimeout(update); return `<div class="dsp">
+    <div class="dsp-w"><div class="dsp-h"><b>Page width</b><span class="dsp-wo"></span></div>
+      <input type="range" min="${MIN_W}" max="4000" step="10" aria-label="Page width">
+      <div class="dsp-q">${PRE.concat([["full", "Full"]]).map(([v, l]) => `<button type="button" class="${cls}" data-w="${v}">${l}</button>`).join("")}</div></div>
+    <p class="hint dsp-n hidden">This window is narrow, so the page already fills it.</p>
+    <div class="dsp-h dsp-sr"><b>Size</b><span class="dsp-st"><button type="button" class="${cls}" data-s="-1" aria-label="Smaller">−</button><span class="dsp-so" aria-live="polite"></span><button type="button" class="${cls}" data-s="1" aria-label="Larger">+</button></span></div>
+    <div class="dsp-h dsp-f"><span class="hint">Same on every page. Kept on this device.</span><button type="button" class="${cls}" data-dspreset="1">Reset</button></div></div>`; };
+  function start() {
+    document.addEventListener("input", e => { if (e.target.closest?.(".dsp")) setW(+e.target.value); });
+    document.addEventListener("click", e => { const b = e.target.closest?.(".dsp button"); if (!b) return;
+      if (b.dataset.w) setW(b.dataset.w === "full" ? "full" : +b.dataset.w); else if (b.dataset.s) setZ(+b.dataset.s); else reset(); });
+    // the "Display" button and its panel
+    const btn = document.getElementById("dspBtn"), pop = document.getElementById("dspPop");
+    if (btn && pop) {
+      const show = on => { pop.classList.toggle("hidden", !on); btn.setAttribute("aria-expanded", on); if (on) { pop.innerHTML = `<div class="dsp-t">Display</div>${html(laptop() ? "sm" : "btn sm")}`; update(); document.getElementById("thmPop")?.classList.add("hidden"); document.getElementById("thmBtn")?.setAttribute("aria-expanded", false); } };
+      document.getElementById("thmBtn")?.addEventListener("click", () => setTimeout(() => { const m = document.getElementById("thmPop"); if (!m || m.classList.contains("hidden")) return;
+        m.style.translate = ""; const r = m.getBoundingClientRect(), by = Math.max(12 - r.left, Math.min(0, R.clientWidth - 12 - r.right)); if (by) m.style.translate = `${by / size()}px`;  // stay inside a small window
+        m.scrollIntoView({block: "nearest"}); }));
+      btn.addEventListener("click", () => show(pop.classList.contains("hidden")));
+      document.addEventListener("click", e => { if (!pop.contains(e.target) && !btn.contains(e.target)) show(false); }, true);
+      document.addEventListener("keydown", e => { if (e.key === "Escape" && !pop.classList.contains("hidden")) { show(false); btn.focus(); } });
+    }
+    // the page's right edge: drag it; double-click for full width
+    edge = document.createElement("div"); edge.id = "dspEdge"; edge.className = "hidden"; edge.title = "Drag to change the page width. Double-click for full width.";
+    (document.querySelector(".wrap") || document.body).append(edge);
+    edge.addEventListener("pointerdown", e => { e.preventDefault(); edge.setPointerCapture(e.pointerId); edge.classList.add("drag"); const off = left() + width() - e.clientX;
+      const move = m => setW(m.clientX + off - left()), end = () => { edge.classList.remove("drag"); edge.removeEventListener("pointermove", move); };
+      edge.addEventListener("pointermove", move); edge.addEventListener("pointerup", end, {once: true}); edge.addEventListener("pointercancel", end, {once: true}); });
+    edge.addEventListener("dblclick", () => setW("full"));
+    addEventListener("resize", apply); apply();
+  }
+  root.MMDisplay = {html, size, setW, setZ, reset};
+
+  /** Charts are drawn for the width they have, so their height and letters stay the same size: draw again when the width changes. */
+  const charts = new Set(), refit = el => { const n = el.clientWidth; if (!n || Math.abs(n - el._w) < 2) return; el._w = n; el._draw(); };
+  const ro = root.ResizeObserver && new ResizeObserver(list => list.forEach(e => refit(e.target)));
+  function refitAll() { charts.forEach(el => { if (el.isConnected) refit(el); else { charts.delete(el); ro?.unobserve(el); } }); }
+  root.MMFit = (el, draw) => { el._draw = draw; el._w = el.clientWidth; charts.add(el); ro?.observe(el); };
+  addEventListener("hashchange", () => setTimeout(refitAll));
+  if (document.body) start(); else document.addEventListener("DOMContentLoaded", start);
 })();
 
 root.MMConnect = function (ui) {
@@ -479,6 +561,7 @@ function sources(d, v, f) {
 }
 /** Ribbons from where money came (left) to where it is (right). Thickness = amount, on one scale. */
 function sankey(el, left, right, flows) {
+  root.MMFit(el, () => sankey(el, left, right, flows));
   left = left.filter(n => n.v >= .5); right = right.filter(n => n.v >= .5); flows = flows.filter(x => x[2] >= .5);
   const W = Math.max(230, Math.round(el.clientWidth || 340)), sum = total(left, "v") || 1, H0 = 170, bar = 10, gap = 16, uid = "sk" + (sankey.n = (sankey.n || 0) + 1);
   const tall = side => total(side, n => Math.max(40, n.v / sum * H0)) + gap * (side.length - 1), H = Math.max(tall(left), tall(right));
@@ -512,6 +595,7 @@ function earnings(v, period = st.period, mode = st.mode) {
 function niceTop(max) { if (max <= 0) return 1; const p = 10 ** Math.floor(Math.log10(max)); for (const m of [1, 1.5, 2, 3, 4, 5, 7.5, 10]) if (m * p >= max) return m * p; return 10 * p; }
 /** Bars up: what deposits and loans earned, stacked. Bars down: the bank's interest. */
 function chart(el, rows) {
+  root.MMFit(el, () => chart(el, rows));
   if (!rows.some(r => r.fd || r.lend || r.bank)) { el.innerHTML = `<p class="hint">Nothing in this period.</p>`; return; }
   const W = Math.max(260, Math.round(el.clientWidth || 340)), L = 42, R = 4, T = 8, B = 22;
   const up = niceTop(Math.max(...rows.map(r => Math.max(0, r.fd) + Math.max(0, r.lend)))), hasDown = rows.some(r => r.bank > 0), down = hasDown ? Math.max(...rows.map(r => r.bank)) * 1.08 : 0;
